@@ -1,0 +1,64 @@
+/**
+ * Pure formatters producing clear, user-facing assistant responses without ever
+ * exposing raw confirmation IDs, approval tokens, JWTs, or database internals.
+ */
+
+export function formatOrderPreviewMessage(preview: {
+  restaurant: { name: string; city: string };
+  items: Array<{ dish_name: string; quantity: number; line_total_inr: number }>;
+  total_inr: number;
+  estimated_eta_minutes: number;
+  delivery_address: { label: string; city: string; approximate_location: boolean };
+  requires_high_value_confirmation: boolean;
+}): string {
+  const lines = preview.items.map(
+    (i) => `- ${i.quantity} × ${i.dish_name} (₹${i.line_total_inr})`,
+  );
+  const addrNote = preview.delivery_address.approximate_location
+    ? `Approximate ${preview.delivery_address.city} center (eval fallback)`
+    : `${preview.delivery_address.label}, ${preview.delivery_address.city}`;
+  const hvWarning = preview.requires_high_value_confirmation
+    ? "\n\nNote: This order is above ₹2,000 and will require an additional confirmation step after you confirm."
+    : "";
+
+  return [
+    `Order preview from ${preview.restaurant.name}:`,
+    ...lines,
+    `Total: ₹${preview.total_inr} | ETA: ~${preview.estimated_eta_minutes} min | Delivery: ${addrNote}`,
+    "Would you like me to place this order? (Reply 'yes' to confirm or 'no' to cancel.)" + hvWarning,
+  ].join("\n");
+}
+
+export function formatHighValuePrompt(params: {
+  totalInr: number;
+  thresholdInr: number;
+}): string {
+  return `This is a high-value order totaling ₹${params.totalInr} (above ₹${params.thresholdInr}). No order has been placed yet. Please reply 'yes' again to give your second and final confirmation, or 'no' to cancel.`;
+}
+
+export function formatBudgetApprovalPrompt(params: {
+  currentBudgetInr: number;
+  proposedTotalInr: number;
+  exceededByInr: number;
+  dishId: string;
+  quantity: number;
+}): string {
+  return `Adding ${params.quantity} × ${params.dishId} would bring your cart to ₹${params.proposedTotalInr}, which exceeds your active budget of ₹${params.currentBudgetInr} by ₹${params.exceededByInr}. Your permanent profile budget will not change. Reply 'yes' to approve this one-order budget increase, or 'no' to keep your current cart.`;
+}
+
+export function formatRestaurantSwitchPrompt(params: {
+  currentRestaurantName: string;
+  proposedRestaurantName: string;
+}): string {
+  return `Your cart currently has items from ${params.currentRestaurantName}. Switching to ${params.proposedRestaurantName} will remove those items. Reply 'yes' to switch restaurants, or 'no' to keep your current cart.`;
+}
+
+export function formatOrderPlacedMessage(order: {
+  order_number: string;
+  restaurant: { name: string };
+  total_inr: number;
+  estimated_eta_minutes: number;
+  status: string;
+}): string {
+  return `Order ${order.order_number} placed from ${order.restaurant.name} for ₹${order.total_inr}. Status: ${order.status}. Estimated delivery: ~${order.estimated_eta_minutes} min.`;
+}

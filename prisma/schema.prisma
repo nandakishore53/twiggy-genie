@@ -73,6 +73,36 @@ enum MessageRole {
   TOOL
 }
 
+enum AgentState {
+  IDLE
+  AWAITING_CLARIFICATION
+  BROWSING
+  CART_ACTIVE
+  AWAITING_BUDGET_APPROVAL
+  AWAITING_RESTAURANT_SWITCH
+  AWAITING_ORDER_CONFIRMATION
+  AWAITING_HIGH_VALUE_CONFIRMATION
+  ORDER_PLACED
+  ORDER_CANCELLED
+}
+
+enum PendingActionType {
+  BUDGET_OVERRIDE
+  RESTAURANT_SWITCH
+  ORDER_CONFIRMATION
+  HIGH_VALUE_CONFIRMATION
+}
+
+enum PendingActionStatus {
+  PENDING
+  APPROVED
+  DECLINED
+  CONSUMED
+  INVALIDATED
+  EXPIRED
+  FAILED
+}
+
 model User {
   id               String   @id @default(cuid())
   email            String?  @unique
@@ -93,6 +123,7 @@ model User {
   confirmations          OrderConfirmation[]
   orders                 Order[]
   conversations          Conversation[]
+  pendingActions         PendingAction[]
 
   @@index([userType, isEvalUser])
 }
@@ -322,30 +353,70 @@ model OrderItem {
 }
 
 model Conversation {
-  id                String   @id @default(cuid())
+  id                String     @id @default(cuid())
   userId            String
-  title             String   @default("New order chat")
+  title             String     @default("New order chat")
+  state             AgentState @default(IDLE)
   activeConstraints Json?
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+  // Structured non-secret memory (recent dish IDs, recommendations, active order, clarification context).
+  memory            Json?
+  archivedAt        DateTime?
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
 
-  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  messages Message[]
+  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages       Message[]
+  pendingActions PendingAction[]
 
   @@index([userId, updatedAt])
+  @@index([userId, archivedAt])
 }
 
 model Message {
-  id             String      @id @default(cuid())
-  conversationId String
-  role           MessageRole
-  content        String
-  toolCalls      Json?
-  createdAt      DateTime    @default(now())
+  id              String      @id @default(cuid())
+  conversationId  String
+  role            MessageRole
+  content         String
+  // Unique per conversation when supplied by caller to block double-clicks and replayed turns.
+  clientMessageId String?
+  toolCalls       Json?
+  createdAt       DateTime    @default(now())
 
   conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
 
+  @@unique([conversationId, clientMessageId])
   @@index([conversationId, createdAt])
+}
+
+model PendingAction {
+  id                   String              @id @default(cuid())
+  userId               String
+  conversationId       String
+  actionType           PendingActionType
+  status               PendingActionStatus @default(PENDING)
+  cartId               String?
+  cartVersion          Int?
+  originatingMessageId String?
+  approvalMessageId    String?
+  // Non-secret structured proposal metadata shown back to the user.
+  proposedOperation    Json
+  // AES-256-GCM encrypted payload (iv, authTag, ciphertext) for opaque MCP tokens.
+  // Bound via AAD to (userId, conversationId, id, actionType). NEVER plaintext.
+  encryptedSecret      String
+  summary              String
+  expiresAt            DateTime
+  consumedAt           DateTime?
+  invalidatedAt        DateTime?
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status])
+  @@index([conversationId, status])
+  @@index([cartId, cartVersion])
+  @@index([expiresAt])
 }
 
 model EvalRun {

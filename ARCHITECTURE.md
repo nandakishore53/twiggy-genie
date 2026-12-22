@@ -1,6 +1,6 @@
 # Twiggy Genie — Architecture Overview
 
-> **Scope note:** This document describes both the **implemented Phase 1B–3B foundation** and the **approved target architecture** for Phases 4–5. Each section clearly marks what is already built vs. planned.
+> **Scope note:** This document describes both the **implemented Phase 1B–4A foundation** and the **approved target architecture** for Phases 4B–5. Each section clearly marks what is already built vs. planned.
 
 ## 1. Confirmed Architectural Principles
 
@@ -168,7 +168,15 @@ sequenceDiagram
     M-->>C: { order_created: true, code: "ORDER_PLACED", ... }
 ```
 
-## 9. Future Frontend Visual Theme Decision
+## 9. Genie Agent Foundation & Trusted Approval Controller (Implemented — Phase 4A)
+
+- **Authenticated Internal MCP Client (`src/lib/agent/mcp-client.ts`):** Uses `@modelcontextprotocol/sdk` `Client` + `StreamableHTTPClientTransport` against the trusted server-side `/mcp` endpoint (configured via `MCP_INTERNAL_BASE_URL` / `VERCEL_URL` / `APP_URL`, never from user input or `Host` headers). Mints a **5-minute internal Bearer token** (`signInternalMcpToken()`, `aud: "twiggy-genie-api"`, `purpose: "api"`) scoped to the exact authenticated user. Never calls `POST /api/eval/token` for logged-in users and supports optional `VERCEL_AUTOMATION_BYPASS_SECRET` preview bypass.
+- **Persistent State & Memory (`Conversation`, `Message`, `PendingAction`):** Additive migration `20261222000003_agent_conversations_pending_actions` (applied to `test` branch only). Unique `(conversationId, clientMessageId)` blocks duplicate HTTP submissions and double-clicks. REST routes (`GET/POST /api/conversations`, `GET/PATCH/DELETE /api/conversations/[conversationId]`, `GET/POST /api/conversations/[conversationId]/messages`) strictly forbid browser-supplied `assistant`/`system`/`tool` roles.
+- **Encrypted Pending Action Storage (`src/lib/agent/crypto.ts`, `pending-actions.ts`):** Stores opaque MCP confirmation and approval tokens encrypted with **AES-256-GCM** using `PENDING_ACTION_ENCRYPTION_KEY` (32 random bytes, **distinct from `JWT_SECRET`**), random 12-byte IV, 16-byte auth tag, and **AAD bound to `(userId, conversationId, actionType)`**. Ciphertext cannot be transplanted across users, conversations, or action types. Plaintext tokens never enter messages, traces, API responses, or logs.
+- **Deterministic State Machine & Policy (`state-machine.ts`, `tool-policy.ts`):** 10 explicit states with guarded transitions (`AWAITING_BUDGET_APPROVAL` cannot jump to `ORDER_PLACED`). Model proposals cannot supply `user_id`, `cart_id`, tokens, boolean shortcuts, or prices, and cannot invoke `place_order`, `cancel_order`, or `add_to_cart(mode="clear")` without trusted controller authorization.
+- **Conservative Consent & Distinct-Turn Approvals (`consent.ts`, `approval-controller.ts`):** Exact-phrase matching (plus conservative Hinglish `haan`/`nahi`/`theek hai`) rejects substrings, conditions, modifications, questions, quotes, injections, and double-approvals (`"yes yes"`). Atomic compare-and-set claiming enforces `originatingMessageId !== approvalMessageId`, `expiresAt > now`, and live cart-version match across conversations.
+
+## 10. Future Frontend Visual Theme Decision
 
 - **Approved Palette:** Professional **light-blue and white** visual theme (clean, accessible contrast, modern delivery & AI workspace feel) for the upcoming Phase 4 Web UI. Not implemented during Phase 3A.
 

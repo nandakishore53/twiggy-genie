@@ -2,9 +2,9 @@
 
 AI-powered food ordering platform built for **India AI Open 2026 — Round 2 (AI Engineer Build Challenge)**.
 
-> **Current status: Phase 3B Complete (Full 8-Tool Remote `/mcp` Streamable HTTP Server)**
+> **Current status: Phase 4A Complete (Genie Agent Foundation, Authenticated MCP Client & Deterministic Approval Controller)**
 >
-> Next.js App Router foundation, Neon PostgreSQL (`production` + isolated `test` branch), authentication, profiles, addresses, `POST /api/eval/token`, Haversine/ETA discovery API, persistent transactional cart with server-issued approval challenges, order preview/confirmation/lifecycle/cancellation, and the **complete mandatory 8-tool stateless remote `/mcp` Streamable HTTP server (`@modelcontextprotocol/sdk@1.32.3`)** are implemented and verified end-to-end with both the official MCP TypeScript client SDK and MCP Inspector CLI. Genie AI assistant and the **professional light-blue and white** Web UI are **planned for Phase 4**.
+> Next.js App Router foundation, Neon PostgreSQL (`production` + isolated `test` branch), authentication, profiles, addresses, `POST /api/eval/token`, Haversine/ETA discovery API, persistent transactional cart with server-issued approval challenges, order preview/confirmation/lifecycle/cancellation, the complete 8-tool remote `/mcp` server, and the **DB-backed Genie agent foundation (`GenieMcpClient`, state machine, persistent conversations/memory, AES-256-GCM encrypted `PendingAction`, conservative consent classifier, trusted `ApprovalController`, and `/api/conversations*` routes)** are implemented with zero LLM API keys required. Gemini/Groq LLM integration and the **professional light-blue and white** Web UI are **planned for Phase 4B**.
 
 ## Tech Stack
 
@@ -97,7 +97,8 @@ AI-powered food ordering platform built for **India AI Open 2026 — Round 2 (AI
 | **2D** | Order preview, single-use `confirmation_id` (`5 min` TTL), two-stage `> ₹2000` high-value challenge, atomic `placeOrder`, immutable snapshots, lifecycle simulator, tracking, history & cancellation | Complete *(2 additive migrations pending on production)* |
 | **3A** | Remote stateless `/mcp` Streamable HTTP server (`@modelcontextprotocol/sdk@1.32.3`), Bearer auth, `search_restaurants`, `get_menu`, `view_cart`, official client smoke test | Complete |
 | **3B** | Complete 8-tool MCP contract (`add_to_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`), schema portability fixes, full E2E MCP checkout/guardrail/Inspector verification | Complete |
-| **4** | Genie AI assistant (calling real `/mcp` client) & full Web UI (**professional light-blue & white theme**) | Planned |
+| **4A** | Genie agent foundation: `GenieMcpClient` (short-lived internal Bearer → `/mcp`), persistent `Conversation`/`Message`/`PendingAction` (AES-256-GCM), state machine, consent classifier, `ApprovalController`, `/api/conversations*` | Complete *(migration pending on production)* |
+| **4B** | Vercel AI SDK + Gemini/Groq LLM integration & **professional light-blue and white** streaming Web UI | Planned |
 | **5** | Dynamic automated eval harness (all 40 intents) & E2E tests | Planned |
 | **6** | Polish, deployment verification, optional bonus features | Planned |
 

@@ -1,4 +1,4 @@
-# Development Guide — Twiggy Genie (Phase 3B)
+# Development Guide — Twiggy Genie (Phase 4A)
 
 ## 1. Environment Variables & Neon Setup
 
@@ -122,6 +122,14 @@ Set `TEST_DATABASE_URL` in `.env.local` pointing to a **dedicated non-production
 - Pending additive migrations deployed to **`test` only** (review before applying to `production`):
   1. `20261221000001_cart_approval_challenges`
   2. `20261222000002_order_restaurant_snapshot`
+  3. `20261222000003_agent_conversations_pending_actions`
+
+### Phase 4A Agent Environment Variables
+
+- `PENDING_ACTION_ENCRYPTION_KEY`: required 32-byte base64url key for AES-256-GCM encryption of `PendingAction.encryptedSecret`. Must be **distinct** from `JWT_SECRET`.
+- `MCP_INTERNAL_BASE_URL` (optional): explicit trusted base URL for server-side `GenieMcpClient` requests to `/mcp`.
+- `VERCEL_AUTOMATION_BYPASS_SECRET` (optional): sent as `x-vercel-protection-bypass` header for protected Vercel preview deployments.
+- `AGENT_TEST_MCP_URL` (test-only): enables live TCP `/mcp` runs in `tests/integration/agent-mcp.test.ts` and `tests/integration/agent-approval.test.ts`.
 
 ### Order Checkout & Lifecycle Notes
 

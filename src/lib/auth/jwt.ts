@@ -11,6 +11,7 @@ export const JWT_AUDIENCE_BEARER = "twiggy-genie-api" as const;
 export const SESSION_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days
 export const EVAL_TOKEN_TTL_SECONDS = 24 * 60 * 60; // 24 hours
 export const API_BEARER_TOKEN_TTL_SECONDS = 24 * 60 * 60; // 24 hours
+export const INTERNAL_MCP_TOKEN_TTL_SECONDS = 5 * 60; // 5 minutes (single agent turn)
 
 function getSecretKey(): Uint8Array {
   const { JWT_SECRET } = getAuthEnv();
@@ -63,6 +64,20 @@ export async function signApiBearerToken(userId: string): Promise<string> {
     audience: JWT_AUDIENCE_BEARER,
     purpose: "api",
     ttlSeconds: API_BEARER_TOKEN_TTL_SECONDS,
+  });
+}
+
+/**
+ * Mints a short-lived (5-minute) internal bearer token scoped to the already
+ * authenticated user so Genie's server-side MCP client can call `/mcp` without
+ * creating a replacement eval identity or exposing credentials to the browser.
+ */
+export async function signInternalMcpToken(userId: string): Promise<string> {
+  return signToken({
+    userId,
+    audience: JWT_AUDIENCE_BEARER,
+    purpose: "api",
+    ttlSeconds: INTERNAL_MCP_TOKEN_TTL_SECONDS,
   });
 }
 

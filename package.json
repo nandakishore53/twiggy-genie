@@ -12,6 +12,7 @@
     "test:integration": "vitest run tests/integration",
     "test:seed": "vitest run tests/seed",
     "test:mcp": "tsx scripts/mcp-smoke-test.ts",
+    "check:gemini": "tsx scripts/check-gemini.ts",
     "db:generate": "prisma generate",
     "db:validate": "prisma validate",
     "db:migrate": "prisma migrate dev",
