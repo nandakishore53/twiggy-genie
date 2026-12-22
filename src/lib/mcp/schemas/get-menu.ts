@@ -124,7 +124,7 @@ export const getMenuOutputSchema = z.object({
     max_price: z.number().int().nullable(),
     min_spice: z.number().int().nullable(),
     max_spice: z.number().int().nullable(),
-    min_rating: z.number().nullable(),
+    min_rating: z.union([z.number(), z.null()]),
     max_eta_minutes: z.number().int().nullable(),
   }),
   approximate_location: z.boolean(),

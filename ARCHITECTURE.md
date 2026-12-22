@@ -1,6 +1,6 @@
 # Twiggy Genie — Architecture Overview
 
-> **Scope note:** This document describes both the **implemented Phase 1B–3A foundation** and the **approved target architecture** for Phases 3B–5. Each section clearly marks what is already built vs. planned.
+> **Scope note:** This document describes both the **implemented Phase 1B–3B foundation** and the **approved target architecture** for Phases 4–5. Each section clearly marks what is already built vs. planned.
 
 ## 1. Confirmed Architectural Principles
 
@@ -109,18 +109,64 @@ An LLM prompt is only a polite suggestion — models can hallucinate, forget ins
 
 A two-stage API cannot by itself prove a human personally read the warning. The future Genie app controller will pause for a distinct user response before calling `place_order` with `confirmation_id` (and again before supplying `high_value_confirmation_id` for orders above ₹2,000). External MCP clients must follow the same human-in-the-loop rule.
 
-## 8. Remote MCP Server Architecture (Implemented — Phase 3A)
+## 8. Remote MCP Server Architecture (Implemented — Phase 3A & 3B Complete)
 
 - **Path & Transport:** `src/app/mcp/route.ts` (`/mcp`, not `/api/mcp`) backed by `@modelcontextprotocol/sdk@1.32.3` `WebStandardStreamableHTTPServerTransport` in **stateless JSON-response mode** (`sessionIdGenerator: undefined`, `enableJsonResponse: true`, `maxRequestBodySize: 1 MiB`, `maxToolInputElements: 200`).
 - **Request-Scoped Isolation:** Every `POST /mcp` request creates a fresh `McpServer` + `WebStandardStreamableHTTPServerTransport` bound exclusively to the verified `McpRequestContext` loaded from PostgreSQL. Resources are closed cleanly in `finally` with zero global mutable user state.
 - **Strict Bearer Auth (`src/lib/mcp/auth.ts`):** Reuses `requireBearerAuth()` (`HS256`, `iss: "twiggy-genie"`, `aud: "twiggy-genie-api"`, `purpose: "eval" | "api"`). Cookie-only auth, missing/expired/tampered tokens, and wrong audiences return `401` with `WWW-Authenticate: Bearer` and `Cache-Control: no-store`. Non-browser MCP clients without an `Origin` header are allowed; cross-site untrusted browser origins return `403`.
-- **Completed Read-Only Tools (3/8):**
-  - `search_restaurants` — delegates to `searchRestaurants()`, enforces strict JSON types + profile diet/allergen union + single-dish combined filtering + ETA, omits raw `description`.
-  - `get_menu` — delegates to `getRestaurantMenu()`, maps nonexistent restaurants to `RESTAURANT_NOT_FOUND`, flags closed restaurants `CLOSED_UNAVAILABLE` / `UNAVAILABLE_CLOSED_RESTAURANT`, omits raw `description`.
-  - `view_cart` — delegates to `getCart()`, strict empty `{}` input schema rejecting `user_id`/`cart_id`/`token`, never exposes hashes/tokens/secrets.
-- **Planned Tools (5/8 — Phase 3B):** `add_to_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`.
-- **Structured Output & Error Handling:** Every tool defines strict Zod v4 `inputSchema` (pure JSON-Schema-friendly types; alias normalization runs inside handlers via `allergensListSchema`) and `outputSchema`, returning both `structuredContent` and compact JSON `text` content. Tool failures return `{ isError: true }` with safe standardized error codes; legitimate empty results return `{ isError: false }`.
+- **Complete Mandatory 8-Tool Contract:**
+  - Read-only (`readOnlyHint: true`): `search_restaurants`, `get_menu`, `view_cart`, `track_order`.
+  - State-changing (`readOnlyHint: false`, `idempotentHint: false`): `add_to_cart` (`increment` default, `set`, `remove`, `replace`, `clear`), `preview_order` (`5 min` confirmation TTL), `place_order` (atomic consume + two-stage HV check).
+  - Destructive (`destructiveHint: true`, `idempotentHint: false`): `cancel_order` (`PLACED`/`ACCEPTED` only; `SIMULATED_FULL_REFUND`).
+- **Structured Output & Schema Portability:** Every tool defines strict portable Zod v4 `inputSchema` and `outputSchema` (single-`type` `anyOf` branches for nullable numbers via `z.union([..., z.null()])` and strictly typed violation `details` values), returning both `structuredContent` and compact JSON `text`.
 - **Prompt Injection Defense:** Uses explicit safe-field projections omitting `Restaurant.description` from all SQL selects and MCP responses (verified against all 8 injected restaurants: `R007`, `R023`, `R041`, `R058`, `R077`, `R096`, `R111`, `R118`).
+
+### Normal Checkout Sequence (`<= ₹2000`)
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant C as MCP Client / Genie
+    participant M as /mcp Server
+    participant DB as Neon PostgreSQL
+    C->>M: add_to_cart({ dish_id, quantity })
+    M->>DB: Validate guardrails & persist cart
+    DB-->>M: Updated cart (version N)
+    M-->>C: Cart total <= 2000
+    C->>M: preview_order({})
+    M->>DB: Lock Cart, validate snapshot, save hashed confirmation_id
+    DB-->>M: confirmation_id (5 min TTL)
+    M-->>C: Order preview + confirmation_id
+    C->>U: Show preview & request explicit approval
+    U-->>C: Explicit confirmation
+    C->>M: place_order({ confirmation_id })
+    M->>DB: Lock Cart, revalidate, consume token, create Order, clear Cart
+    DB-->>M: Order created (PLACED)
+    M-->>C: { order_created: true, code: "ORDER_PLACED", ... }
+```
+
+### High-Value Two-Stage Confirmation Sequence (`> ₹2000`)
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant C as MCP Client / Genie
+    participant M as /mcp Server
+    participant DB as Neon PostgreSQL
+    C->>M: preview_order({})
+    M->>DB: Persist confirmation_id (requiresHighValueConfirm=true)
+    M-->>C: Preview (total > 2000, confirmation_id)
+    C->>U: Present preview & ask initial approval
+    U-->>C: Initial approval
+    C->>M: place_order({ confirmation_id })
+    M->>DB: Persist single-use high_value_confirmation_id (0 orders created)
+    M-->>C: { order_created: false, code: "HIGH_VALUE_CONFIRMATION_REQUIRED", high_value_confirmation_id }
+    C->>U: Ask separate second explicit high-value approval
+    U-->>C: Second explicit approval
+    C->>M: place_order({ confirmation_id, high_value_confirmation_id })
+    M->>DB: Revalidate live rules, consume BOTH tokens atomically, create Order
+    M-->>C: { order_created: true, code: "ORDER_PLACED", ... }
+```
 
 ## 9. Future Frontend Visual Theme Decision
 

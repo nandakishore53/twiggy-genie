@@ -108,6 +108,10 @@ export interface OrderTrackingDTO {
   order_id: string;
   order_number: string;
   status: OrderLifecycleStatus;
+  restaurant: {
+    id: string;
+    name: string;
+  };
   placed_at: string;
   cancelled_at: string | null;
   cancel_reason: string | null;

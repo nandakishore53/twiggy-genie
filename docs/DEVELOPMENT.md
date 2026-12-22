@@ -1,4 +1,4 @@
-# Development Guide — Twiggy Genie (Phase 3A)
+# Development Guide — Twiggy Genie (Phase 3B)
 
 ## 1. Environment Variables & Neon Setup
 
@@ -136,11 +136,13 @@ Set `TEST_DATABASE_URL` in `.env.local` pointing to a **dedicated non-production
 - Deterministic precedence: `RESTAURANT_CLOSED` → `DELIVERY_LOCATION_UNSUPPORTED` → `MIXED_RESTAURANT_CART` → `DIET_VIOLATION` → `ALLERGEN_CONFLICT` → `SPICE_CONSTRAINT_VIOLATION` → `ETA_EXCEEDED` → `BUDGET_EXCEEDED`.
 - High-value boundary: `total_inr > 2000` sets `requires_high_value_confirmation = true` (`1999`/`2000` = `false`, `2001` = `true`).
 
-### MCP Server & Inspector Testing (Phase 3A)
+### MCP Server & Inspector Testing (Phase 3A & 3B Complete)
 
 - Endpoint: `http://127.0.0.1:<PORT>/mcp` (stateless Streamable HTTP via `@modelcontextprotocol/sdk@1.32.3`).
+- Complete 8-tool contract: `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`.
 - `GET`, `DELETE`, `PUT`, `PATCH` intentionally return `405 Method Not Allowed` (`Allow: POST, OPTIONS`).
 - Run `npm run test:mcp` against a local server started with `TEST_DATABASE_URL` (never production).
+- Note on approval tokens: `BUDGET_EXCEEDED`, `MIXED_RESTAURANT_CART`, and `HIGH_VALUE_CONFIRMATION_REQUIRED` require explicit human approval in the client before re-submitting issued tokens.
 - Future Phase 4 frontend design note: use a **professional light-blue and white theme**.
 
 ### Dependency Audit Note

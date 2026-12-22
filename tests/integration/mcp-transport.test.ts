@@ -169,7 +169,7 @@ describe.skipIf(!hasIsolatedTestDb)(
       expect(okJson.result.protocolVersion).toBeTruthy();
     }, 30_000);
 
-    it("lists exactly 3 Phase 3A tools with valid schemas and handles unknown tools & invalid JSON-RPC", async () => {
+    it("lists exactly 8 required competition tools with accurate annotations and schemas", async () => {
       const token = await issueEvalToken({
         diet: "veg",
         allergens: ["peanut"],
@@ -189,19 +189,44 @@ describe.skipIf(!hasIsolatedTestDb)(
             description?: string;
             inputSchema: Record<string, unknown>;
             outputSchema?: Record<string, unknown>;
-            annotations?: { readOnlyHint?: boolean };
+            annotations?: {
+              readOnlyHint?: boolean;
+              destructiveHint?: boolean;
+              idempotentHint?: boolean;
+            };
           }>;
         };
       };
 
       const names = listJson.result.tools.map((t) => t.name).sort();
-      expect(names).toEqual(["get_menu", "search_restaurants", "view_cart"]);
+      expect(names).toEqual([
+        "add_to_cart",
+        "cancel_order",
+        "get_menu",
+        "place_order",
+        "preview_order",
+        "search_restaurants",
+        "track_order",
+        "view_cart",
+      ]);
+
+      const byName = new Map(listJson.result.tools.map((t) => [t.name, t]));
       for (const tool of listJson.result.tools) {
         expect(tool.description?.length ?? 0).toBeGreaterThan(40);
         expect(tool.inputSchema?.type).toBe("object");
         expect(tool.outputSchema?.type).toBe("object");
-        expect(tool.annotations?.readOnlyHint).toBe(true);
       }
+
+      // Accurate read-only / state-changing / destructive / idempotency hints
+      for (const ro of ["search_restaurants", "get_menu", "view_cart", "track_order"]) {
+        expect(byName.get(ro)?.annotations?.readOnlyHint).toBe(true);
+        expect(byName.get(ro)?.annotations?.destructiveHint).toBe(false);
+      }
+      expect(byName.get("add_to_cart")?.annotations?.idempotentHint).toBe(false);
+      expect(byName.get("add_to_cart")?.annotations?.readOnlyHint).toBe(false);
+      expect(byName.get("preview_order")?.annotations?.readOnlyHint).toBe(false);
+      expect(byName.get("place_order")?.annotations?.readOnlyHint).toBe(false);
+      expect(byName.get("cancel_order")?.annotations?.destructiveHint).toBe(true);
 
       // Unknown tool (SDK 1.32.3 returns CallToolResult with isError: true)
       const unknownRes = await mcpPost(

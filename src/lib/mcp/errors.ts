@@ -34,6 +34,9 @@ export function toMcpToolError(
   }
 
   const payload = {
+    code,
+    message,
+    ...(details ?? {}),
     error: {
       code,
       message,

@@ -465,6 +465,8 @@ export async function trackOrder(
     select: {
       id: true,
       orderNumber: true,
+      restaurantId: true,
+      restaurantNameSnapshot: true,
       status: true,
       placedAt: true,
       cancelledAt: true,
@@ -489,6 +491,10 @@ export async function trackOrder(
     order_id: order.id,
     order_number: order.orderNumber,
     status: timelineInfo.status,
+    restaurant: {
+      id: order.restaurantId,
+      name: order.restaurantNameSnapshot,
+    },
     placed_at: order.placedAt.toISOString(),
     cancelled_at: order.cancelledAt?.toISOString() ?? null,
     cancel_reason: order.cancelReason ?? null,

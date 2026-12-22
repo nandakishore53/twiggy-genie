@@ -142,7 +142,7 @@ export const searchRestaurantsOutputSchema = z.object({
     max_price: z.number().int().nullable(),
     min_spice: z.number().int().nullable(),
     max_spice: z.number().int().nullable(),
-    min_rating: z.number().nullable(),
+    min_rating: z.union([z.number(), z.null()]),
     max_eta_minutes: z.number().int().nullable(),
     include_closed: z.boolean(),
     price_boundary_note: z.string(),
