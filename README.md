@@ -2,9 +2,9 @@
 
 AI-powered food ordering platform built for **India AI Open 2026 — Round 2 (AI Engineer Build Challenge)**.
 
-> **Current status: Phase 2D Complete (Order Preview, Single-Use & High-Value Confirmation, Lifecycle & Cancellation)**
+> **Current status: Phase 3A Complete (Remote `/mcp` Streamable HTTP Server & Read-Only Tools)**
 >
-> Next.js App Router foundation, Neon PostgreSQL (`production` + isolated `test` branch), authentication, profiles, addresses, `POST /api/eval/token`, Haversine/ETA discovery API, persistent transactional cart with server-issued approval challenges, **order preview, single-use confirmation IDs, two-stage high-value confirmation (`> ₹2000`), atomic order placement, immutable snapshots, timestamp-based lifecycle simulator, tracking, history, and cancellation** are implemented. Remote `/mcp` server, Genie AI assistant, and full Web UI are **planned for Phases 3–5**.
+> Next.js App Router foundation, Neon PostgreSQL (`production` + isolated `test` branch), authentication, profiles, addresses, `POST /api/eval/token`, Haversine/ETA discovery API, persistent transactional cart with server-issued approval challenges, order preview/confirmation/lifecycle/cancellation, and the **stateless remote `/mcp` Streamable HTTP server (`@modelcontextprotocol/sdk@1.32.3`) with `search_restaurants`, `get_menu`, and `view_cart`** are implemented. The remaining 5 MCP mutation/order tools, Genie AI assistant, and full **light-blue and white** Web UI are **planned for Phases 3B–5**.
 
 ## Tech Stack
 
@@ -76,6 +76,7 @@ AI-powered food ordering platform built for **India AI Open 2026 — Round 2 (AI
 | `npm run test` | Run unit tests only (no DB credentials required) |
 | `npm run test:integration` | Run live Neon PostgreSQL integration tests (never reseeds) |
 | `npm run test:seed` | Opt-in seed idempotency test (requires `ALLOW_SEED_TEST=1`) |
+| `npm run test:mcp` | Official MCP client smoke test against live `/mcp` endpoint |
 | `npm run db:generate` | Generate Prisma 7 client into `src/generated/prisma/` |
 | `npm run db:validate` | Validate `prisma/schema.prisma` |
 | `npm run db:migrate` | Run Prisma Migrate dev migrations (requires DB credentials) |
@@ -94,9 +95,9 @@ AI-powered food ordering platform built for **India AI Open 2026 — Round 2 (AI
 | **2B** | Shared commerce discovery, Haversine/ETA engine, diet/allergen/budget guardrails, `GET /api/restaurants*`, `GET /api/dishes/search`, `TEST_DATABASE_URL` isolation | Complete |
 | **2C.1** | Isolated Neon `test` branch, `CartApprovalChallenge` (server-issued budget/switch tokens), 18 cart scenarios, approval security suite, 5 concurrency suites (A–E), live HTTP & cold/warm latency verification | Complete *(new migration pending production deploy)* |
 | **2D** | Order preview, single-use `confirmation_id` (`5 min` TTL), two-stage `> ₹2000` high-value challenge, atomic `placeOrder`, immutable snapshots, lifecycle simulator, tracking, history & cancellation | Complete *(2 additive migrations pending on production)* |
-| **3** | Remote stateless `/mcp` Streamable HTTP server with all 8 required tools | Planned |
-| **3** | Deterministic guardrails, high-value confirmation, `/mcp` Streamable HTTP | Planned |
-| **4** | Genie AI assistant (calling real `/mcp` client) & full Web UI | Planned |
+| **3A** | Remote stateless `/mcp` Streamable HTTP server (`@modelcontextprotocol/sdk@1.32.3`), Bearer auth, `search_restaurants`, `get_menu`, `view_cart`, official client smoke test | Complete |
+| **3B** | Remaining 5 MCP tools (`add_to_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`) | Planned |
+| **4** | Genie AI assistant (calling real `/mcp` client) & full Web UI (**professional light-blue & white theme**) | Planned |
 | **5** | Dynamic automated eval harness (all 40 intents) & E2E tests | Planned |
 | **6** | Polish, deployment verification, optional bonus features | Planned |
 
@@ -171,6 +172,23 @@ Invoke-RestMethod -Method Post `
 ```
 
 *(API `min_price`/`max_price` are inclusive; for strict phrasing like "under ₹300", pass `max_price=299`. Never commit or share real passwords or tokens.)*
+
+## Remote MCP Server (`/mcp` — Phase 3A)
+
+- **Endpoint:** `POST /mcp` (stateless Streamable HTTP, `enableJsonResponse: true`, `sessionIdGenerator: undefined`; `GET`/`DELETE`/`PUT`/`PATCH` return `405`).
+- **SDK:** `@modelcontextprotocol/sdk@1.32.3` (`WebStandardStreamableHTTPServerTransport`).
+- **Authentication:** `Authorization: Bearer <token>` only (`POST /api/eval/token` works directly; cookie-only auth is rejected with `401` + `WWW-Authenticate: Bearer`).
+- **Implemented tools (3/8 — read-only):** `search_restaurants`, `get_menu`, `view_cart`.
+- **Planned tools (5/8 — Phase 3B):** `add_to_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`.
+
+```powershell
+# Run official MCP client smoke test against a running server on port 3130
+$env:MCP_BASE_URL = "http://127.0.0.1:3130"
+npm run test:mcp
+
+# Connect via MCP Inspector CLI (replace <TOKEN> locally; never commit or put tokens in public URLs)
+npx @modelcontextprotocol/inspector --cli http://127.0.0.1:3130/mcp --transport http --header "Authorization: Bearer <TOKEN>" --method tools/list
+```
 
 ## Documentation
 

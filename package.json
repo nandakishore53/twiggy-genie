@@ -11,6 +11,7 @@
     "test": "vitest run tests/unit",
     "test:integration": "vitest run tests/integration",
     "test:seed": "vitest run tests/seed",
+    "test:mcp": "tsx scripts/mcp-smoke-test.ts",
     "db:generate": "prisma generate",
     "db:validate": "prisma validate",
     "db:migrate": "prisma migrate dev",
@@ -19,6 +20,7 @@
     "dataset:validate": "tsx scripts/validate-dataset.ts"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@neon/config": "^1.18.1",
     "@neon/env": "^2.1.30",
     "@neondatabase/serverless": "^1.2.2",

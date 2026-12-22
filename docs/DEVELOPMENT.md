@@ -1,4 +1,4 @@
-# Development Guide — Twiggy Genie (Phase 2D)
+# Development Guide — Twiggy Genie (Phase 3A)
 
 ## 1. Environment Variables & Neon Setup
 
@@ -135,6 +135,13 @@ Set `TEST_DATABASE_URL` in `.env.local` pointing to a **dedicated non-production
 - Maximum quantity: `50` per dish (`CART_LIMIT_EXCEEDED`). Strict JSON integers only (`INVALID_QUANTITY`).
 - Deterministic precedence: `RESTAURANT_CLOSED` → `DELIVERY_LOCATION_UNSUPPORTED` → `MIXED_RESTAURANT_CART` → `DIET_VIOLATION` → `ALLERGEN_CONFLICT` → `SPICE_CONSTRAINT_VIOLATION` → `ETA_EXCEEDED` → `BUDGET_EXCEEDED`.
 - High-value boundary: `total_inr > 2000` sets `requires_high_value_confirmation = true` (`1999`/`2000` = `false`, `2001` = `true`).
+
+### MCP Server & Inspector Testing (Phase 3A)
+
+- Endpoint: `http://127.0.0.1:<PORT>/mcp` (stateless Streamable HTTP via `@modelcontextprotocol/sdk@1.32.3`).
+- `GET`, `DELETE`, `PUT`, `PATCH` intentionally return `405 Method Not Allowed` (`Allow: POST, OPTIONS`).
+- Run `npm run test:mcp` against a local server started with `TEST_DATABASE_URL` (never production).
+- Future Phase 4 frontend design note: use a **professional light-blue and white theme**.
 
 ### Dependency Audit Note
 

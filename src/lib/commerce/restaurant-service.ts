@@ -150,7 +150,9 @@ export async function searchRestaurants(
       vegType: (typeof r.dishes)[number]["vegType"];
       jainFriendly: boolean;
       spiceLevel: number;
+      allergens: string[];
       priceInr: number;
+      prepMinutes: number;
       etaMinutes: number;
       rating: number;
       allergenNote: string;
@@ -199,7 +201,9 @@ export async function searchRestaurants(
         vegType: d.vegType,
         jainFriendly: d.jainFriendly,
         spiceLevel: d.spiceLevel,
+        allergens: d.allergens,
         priceInr: d.priceInr,
+        prepMinutes: d.prepMinutes,
         etaMinutes: dishEta,
         rating: d.rating,
         allergenNote: eligibility.allergenNote,
@@ -258,7 +262,9 @@ export async function searchRestaurants(
           veg_type: d.vegType,
           jain_friendly: d.jainFriendly,
           spice_level: d.spiceLevel,
+          allergens: d.allergens,
           price_inr: d.priceInr,
+          prep_minutes: d.prepMinutes,
           eta_minutes: d.etaMinutes,
           rating: d.rating,
           allergen_note: d.allergenNote,

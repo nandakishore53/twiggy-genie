@@ -68,7 +68,9 @@ export interface MatchingDishSummary {
   veg_type: DishVegTypeValue;
   jain_friendly: boolean;
   spice_level: number;
+  allergens: string[];
   price_inr: number;
+  prep_minutes: number;
   eta_minutes: number;
   rating: number;
   allergen_note: string;

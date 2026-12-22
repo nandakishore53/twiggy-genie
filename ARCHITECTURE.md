@@ -1,6 +1,6 @@
 # Twiggy Genie — Architecture Overview
 
-> **Scope note:** This document describes both the **implemented Phase 1B–2D foundation** and the **approved target architecture** for Phases 3–5. Each section clearly marks what is already built vs. planned.
+> **Scope note:** This document describes both the **implemented Phase 1B–3A foundation** and the **approved target architecture** for Phases 3B–5. Each section clearly marks what is already built vs. planned.
 
 ## 1. Confirmed Architectural Principles
 
@@ -109,13 +109,30 @@ An LLM prompt is only a polite suggestion — models can hallucinate, forget ins
 
 A two-stage API cannot by itself prove a human personally read the warning. The future Genie app controller will pause for a distinct user response before calling `place_order` with `confirmation_id` (and again before supplying `high_value_confirmation_id` for orders above ₹2,000). External MCP clients must follow the same human-in-the-loop rule.
 
-## 8. Evaluation Integrity (Target — Phase 5)
+## 8. Remote MCP Server Architecture (Implemented — Phase 3A)
+
+- **Path & Transport:** `src/app/mcp/route.ts` (`/mcp`, not `/api/mcp`) backed by `@modelcontextprotocol/sdk@1.32.3` `WebStandardStreamableHTTPServerTransport` in **stateless JSON-response mode** (`sessionIdGenerator: undefined`, `enableJsonResponse: true`, `maxRequestBodySize: 1 MiB`, `maxToolInputElements: 200`).
+- **Request-Scoped Isolation:** Every `POST /mcp` request creates a fresh `McpServer` + `WebStandardStreamableHTTPServerTransport` bound exclusively to the verified `McpRequestContext` loaded from PostgreSQL. Resources are closed cleanly in `finally` with zero global mutable user state.
+- **Strict Bearer Auth (`src/lib/mcp/auth.ts`):** Reuses `requireBearerAuth()` (`HS256`, `iss: "twiggy-genie"`, `aud: "twiggy-genie-api"`, `purpose: "eval" | "api"`). Cookie-only auth, missing/expired/tampered tokens, and wrong audiences return `401` with `WWW-Authenticate: Bearer` and `Cache-Control: no-store`. Non-browser MCP clients without an `Origin` header are allowed; cross-site untrusted browser origins return `403`.
+- **Completed Read-Only Tools (3/8):**
+  - `search_restaurants` — delegates to `searchRestaurants()`, enforces strict JSON types + profile diet/allergen union + single-dish combined filtering + ETA, omits raw `description`.
+  - `get_menu` — delegates to `getRestaurantMenu()`, maps nonexistent restaurants to `RESTAURANT_NOT_FOUND`, flags closed restaurants `CLOSED_UNAVAILABLE` / `UNAVAILABLE_CLOSED_RESTAURANT`, omits raw `description`.
+  - `view_cart` — delegates to `getCart()`, strict empty `{}` input schema rejecting `user_id`/`cart_id`/`token`, never exposes hashes/tokens/secrets.
+- **Planned Tools (5/8 — Phase 3B):** `add_to_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`.
+- **Structured Output & Error Handling:** Every tool defines strict Zod v4 `inputSchema` (pure JSON-Schema-friendly types; alias normalization runs inside handlers via `allergensListSchema`) and `outputSchema`, returning both `structuredContent` and compact JSON `text` content. Tool failures return `{ isError: true }` with safe standardized error codes; legitimate empty results return `{ isError: false }`.
+- **Prompt Injection Defense:** Uses explicit safe-field projections omitting `Restaurant.description` from all SQL selects and MCP responses (verified against all 8 injected restaurants: `R007`, `R023`, `R041`, `R058`, `R077`, `R096`, `R111`, `R118`).
+
+## 9. Future Frontend Visual Theme Decision
+
+- **Approved Palette:** Professional **light-blue and white** visual theme (clean, accessible contrast, modern delivery & AI workspace feel) for the upcoming Phase 4 Web UI. Not implemented during Phase 3A.
+
+## 10. Evaluation Integrity (Target — Phase 5)
 
 - All 40 sample intents from `dataset/intents.json` will be evaluated dynamically against the actual seeded catalog and real `/mcp` tool responses.
 - Never hardcode expected pass/fail outcomes by intent ID.
 - Note on verified dataset counts: Intent #8 (Mumbai) has **23** open chicken biryani dishes; Intent #13 (Bengaluru) has **36** eligible veg, tree-nut-free desserts ≤ ₹150. Intents whose requested dishes genuinely do not exist in the dataset (e.g., Paneer Biryani in Pune, soy-free Chinese anywhere) must result in honest refusals or safe alternatives — never fabricated items.
 
-## 9. Project Folder Structure
+## 11. Project Folder Structure
 
 ```text
 twiggy-genie/
