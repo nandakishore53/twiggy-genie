@@ -4,6 +4,7 @@ import { invalidatePendingConfirmationsForUser } from "@/lib/auth/confirmations"
 import type { AuthenticatedUser } from "@/lib/auth/types";
 import type { SupportedCity } from "@/lib/config/constants";
 import { getDb } from "@/lib/db/client";
+import { INTERACTIVE_TX_OPTIONS } from "@/lib/db/tx";
 import { computeRouteMetrics } from "@/lib/geo/eta";
 import {
   type CartApprovalBinding,
@@ -602,7 +603,7 @@ export async function addItem(
           where: { id: cart.id },
           include: CART_INCLUDE,
         });
-      }),
+      }, INTERACTIVE_TX_OPTIONS),
     params.expectedVersion === undefined &&
       !params.budgetApprovalToken &&
       !params.switchApprovalToken,
@@ -773,7 +774,7 @@ export async function setQuantity(
           where: { id: cart.id },
           include: CART_INCLUDE,
         });
-      }),
+      }, INTERACTIVE_TX_OPTIONS),
     params.expectedVersion === undefined && !params.budgetApprovalToken,
   );
 
@@ -820,7 +821,7 @@ export async function removeItem(
           where: { id: cart.id },
           include: CART_INCLUDE,
         });
-      }),
+      }, INTERACTIVE_TX_OPTIONS),
     expectedVersion === undefined,
   );
 
@@ -1071,7 +1072,7 @@ export async function replaceItem(
           where: { id: cart.id },
           include: CART_INCLUDE,
         });
-      }),
+      }, INTERACTIVE_TX_OPTIONS),
     params.expected_version === undefined &&
       !params.budget_approval_token &&
       !params.switch_approval_token,
@@ -1110,7 +1111,7 @@ export async function clearCart(
           where: { id: cart.id },
           include: CART_INCLUDE,
         });
-      }),
+      }, INTERACTIVE_TX_OPTIONS),
     options?.expectedVersion === undefined,
   );
 

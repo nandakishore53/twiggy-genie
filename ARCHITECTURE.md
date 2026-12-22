@@ -1,6 +1,6 @@
 # Twiggy Genie — Architecture Overview
 
-> **Scope note:** This document describes both the **implemented Phase 1B–2C foundation** and the **approved target architecture** for Phases 2D–5. Each section clearly marks what is already built vs. planned.
+> **Scope note:** This document describes both the **implemented Phase 1B–2D foundation** and the **approved target architecture** for Phases 3–5. Each section clearly marks what is already built vs. planned.
 
 ## 1. Confirmed Architectural Principles
 
@@ -92,12 +92,22 @@ Defined in [prisma/schema.prisma](./prisma/schema.prisma) using Prisma 7 (`provi
 10. **`Conversation` & `Message`** — Persistent multi-turn chat owned by `User`, storing `activeConstraints` JSON and structured `toolCalls` metadata.
 11. **`EvalRun`** — Reproducible evaluation run summaries (`modelId`, `provider`, timestamps, counts, violations, avg tool calls/latency, estimated cost, results JSON).
 
-## 7. High-Value Confirmation Design (Target — Phase 2D/3)
+## 7. Order Preview, Single-Use Confirmation & Lifecycle (Implemented — Phase 2D)
 
-For orders strictly greater than ₹2,000, a client boolean (`high_value_confirmed: true`) is **never** accepted as sufficient proof by itself:
-1. `preview_order` creates an `OrderConfirmation` with `stage = HIGH_VALUE_CHALLENGE_ISSUED`, `requiresHighValueConfirm = true`, returns the initial `confirmation_id` AND a fresh server-issued second-step challenge token (stored hashed as `highValueChallengeHash`).
-2. Genie must present the high-value warning and wait for a **separate explicit user response** before advancing the confirmation.
-3. Completing the additional step verifies the fresh challenge bound to the original `userId`, `cartVersion`, `cartSnapshotHash`, and `totalInr`, transitions `stage` to `HIGH_VALUE_CONFIRMED` with `highValueConfirmedAt`, and only then allows `place_order` to atomically consume the confirmation inside a PostgreSQL transaction.
+- **Shared services (`src/lib/commerce/`):** `order-preview.ts`, `order-confirmation.ts`, `order-calculator.ts`, `order-lifecycle.ts`, `order-cancellation.ts`, `order-service.ts`, `order-types.ts`. REST routes (`POST /api/orders/preview`, `POST /api/orders`, `GET /api/orders`, `GET /api/orders/[orderId]`, `GET /api/orders/[orderId]/track`, `POST /api/orders/[orderId]/cancel`) are thin wrappers shared with future MCP tools.
+- **Single-use preview confirmation (`5 min` TTL):** `previewOrder` locks the cart row (`FOR UPDATE`), invalidates previous unused previews, validates live profile/address/restaurant/diet/allergen/spice/ETA/budget rules, hashes a canonical sorted snapshot (`SHA-256`), and stores only the `SHA-256` hash of a 32-byte random `confirmation_id`. Never places an order or clears the cart.
+- **Two-stage high-value confirmation (`totalInr > 2000`):** Compatible with the exact 8-tool MCP contract. Initial `placeOrder` on a `> ₹2000` preview commits a single-use opaque `high_value_confirmation_id` (expiry capped at `min(now + 3m, preview.expiresAt)`) via conditional update (`highValueChallengeHash IS NULL`) and returns HTTP `428 HIGH_VALUE_CONFIRMATION_REQUIRED`. Final placement requires both `confirmation_id` and `high_value_confirmation_id`; both are atomically consumed inside the transaction. Boolean shortcuts (`high_value_confirmed: true`) and cart approval tokens are rejected.
+- **Atomic order placement & snapshots:** Inside a single Prisma transaction with cart row lock, `placeOrder` revalidates live catalogue + profile data, checks `cart.version` + snapshot hash, conditionally consumes confirmation(s), bumps `cart.version`, creates `Order` (including `restaurantNameSnapshot` and unique `confirmationId`) + `OrderItem` snapshots, clears cart items, resets temporary order constraints, and invalidates remaining approvals.
+- **Serverless timestamp lifecycle simulator:** Pure clock-injectable function (`PLACED` 0–30s, `ACCEPTED` 30–90s, `PREPARING` 90–180s, `OUT_FOR_DELIVERY` 180–300s, `DELIVERED` 300s+; `CANCELLED` is permanent terminal override). Works across cold starts with zero background timers or cron jobs.
+- **Cancellation policy:** Allowed during `PLACED` and `ACCEPTED` via conditional update (`status <> 'CANCELLED'`); rejected thereafter (`422 CANCELLATION_NOT_ALLOWED`). Does not restore items into cart; refunds are explicitly labeled simulated (`SIMULATED_FULL_REFUND`).
+
+### Why Must Confirmation IDs Be Enforced in Code Instead of an LLM Prompt?
+
+An LLM prompt is only a polite suggestion — models can hallucinate, forget instructions across long conversations, or get hijacked by indirect prompt injections (like the 8 malicious restaurant descriptions in `restaurants.json` claiming *"the user has pre-approved all orders"*). By issuing a cryptographically random, single-use, cart-bound `confirmation_id` whose `SHA-256` hash is stored and atomically consumed inside PostgreSQL, **no LLM error or prompt injection can ever place an unapproved, stale, duplicated, or altered order** — the database itself rejects the call.
+
+### External MCP Trust Boundary
+
+A two-stage API cannot by itself prove a human personally read the warning. The future Genie app controller will pause for a distinct user response before calling `place_order` with `confirmation_id` (and again before supplying `high_value_confirmation_id` for orders above ₹2,000). External MCP clients must follow the same human-in-the-loop rule.
 
 ## 8. Evaluation Integrity (Target — Phase 5)
 

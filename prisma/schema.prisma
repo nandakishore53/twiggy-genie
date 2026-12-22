@@ -269,12 +269,14 @@ model OrderConfirmation {
 }
 
 model Order {
-  id                  String      @id @default(cuid())
-  orderNumber         String      @unique
-  userId              String
-  restaurantId        String
+  id                     String      @id @default(cuid())
+  orderNumber            String      @unique
+  userId                 String
+  restaurantId           String
+  // Immutable historical restaurant name snapshot preserved across catalogue edits.
+  restaurantNameSnapshot String
   // One-to-one unique FK guarantees a single confirmation cannot create duplicate orders.
-  confirmationId      String      @unique
+  confirmationId         String      @unique
   addressSnapshot     Json
   constraintsSnapshot Json?
   subtotalInr         Int

@@ -2,9 +2,9 @@
 
 AI-powered food ordering platform built for **India AI Open 2026 — Round 2 (AI Engineer Build Challenge)**.
 
-> **Current status: Phase 2C.1 Complete (Isolated Test Branch, Server-Issued Approvals & Live Cart Verification)**
+> **Current status: Phase 2D Complete (Order Preview, Single-Use & High-Value Confirmation, Lifecycle & Cancellation)**
 >
-> Next.js App Router foundation, Neon PostgreSQL (`production` + isolated `test` branch `br-calm-tree-bnusppls`), authentication, profiles, addresses, `POST /api/eval/token`, Haversine/ETA discovery API, persistent transactional cart with server-issued single-use `CartApprovalChallenge` tokens (budget override & restaurant switch), and full live HTTP + concurrency verification are complete. Order preview/placement, cancellation, serverless lifecycle simulator, remote `/mcp` server, and Genie AI assistant are **planned for Phases 2D–5**.
+> Next.js App Router foundation, Neon PostgreSQL (`production` + isolated `test` branch), authentication, profiles, addresses, `POST /api/eval/token`, Haversine/ETA discovery API, persistent transactional cart with server-issued approval challenges, **order preview, single-use confirmation IDs, two-stage high-value confirmation (`> ₹2000`), atomic order placement, immutable snapshots, timestamp-based lifecycle simulator, tracking, history, and cancellation** are implemented. Remote `/mcp` server, Genie AI assistant, and full Web UI are **planned for Phases 3–5**.
 
 ## Tech Stack
 
@@ -93,7 +93,8 @@ AI-powered food ordering platform built for **India AI Open 2026 — Round 2 (AI
 | **2A** | Auth (`jose` JWT + `bcryptjs`), profiles, addresses, city centroids, `POST /api/eval/token`, split test suites | Complete |
 | **2B** | Shared commerce discovery, Haversine/ETA engine, diet/allergen/budget guardrails, `GET /api/restaurants*`, `GET /api/dishes/search`, `TEST_DATABASE_URL` isolation | Complete |
 | **2C.1** | Isolated Neon `test` branch, `CartApprovalChallenge` (server-issued budget/switch tokens), 18 cart scenarios, approval security suite, 5 concurrency suites (A–E), live HTTP & cold/warm latency verification | Complete *(new migration pending production deploy)* |
-| **2D / 3** | Order preview/confirmations (`> ₹2000` challenge), placement, simulator, cancellation, `/mcp` Streamable HTTP | Planned |
+| **2D** | Order preview, single-use `confirmation_id` (`5 min` TTL), two-stage `> ₹2000` high-value challenge, atomic `placeOrder`, immutable snapshots, lifecycle simulator, tracking, history & cancellation | Complete *(2 additive migrations pending on production)* |
+| **3** | Remote stateless `/mcp` Streamable HTTP server with all 8 required tools | Planned |
 | **3** | Deterministic guardrails, high-value confirmation, `/mcp` Streamable HTTP | Planned |
 | **4** | Genie AI assistant (calling real `/mcp` client) & full Web UI | Planned |
 | **5** | Dynamic automated eval harness (all 40 intents) & E2E tests | Planned |
@@ -148,6 +149,25 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:3000/api/cart/replace" `
 
 Invoke-RestMethod -Method Delete -Uri "http://localhost:3000/api/cart/items/D2101" `
   -Headers @{ Authorization = "Bearer $($eval.token)" }
+# 6. Order preview, placement, tracking & cancellation (Phase 2D)
+$preview = Invoke-RestMethod -Method Post -Uri "http://localhost:3000/api/orders/preview" `
+  -ContentType "application/json" `
+  -Headers @{ Authorization = "Bearer $($eval.token)" } -Body '{}'
+
+$placed = Invoke-RestMethod -Method Post -Uri "http://localhost:3000/api/orders" `
+  -ContentType "application/json" `
+  -Headers @{ Authorization = "Bearer $($eval.token)" } `
+  -Body (@{ confirmation_id = $preview.confirmation_id } | ConvertTo-Json)
+
+Invoke-RestMethod -Method Get `
+  -Uri "http://localhost:3000/api/orders/$($placed.order.order_id)/track" `
+  -Headers @{ Authorization = "Bearer $($eval.token)" }
+
+Invoke-RestMethod -Method Post `
+  -Uri "http://localhost:3000/api/orders/$($placed.order.order_id)/cancel" `
+  -ContentType "application/json" `
+  -Headers @{ Authorization = "Bearer $($eval.token)" } `
+  -Body '{"reason":"Changed my mind"}'
 ```
 
 *(API `min_price`/`max_price` are inclusive; for strict phrasing like "under ₹300", pass `max_price=299`. Never commit or share real passwords or tokens.)*

@@ -1,4 +1,4 @@
-# Development Guide — Twiggy Genie (Phase 2C.1)
+# Development Guide — Twiggy Genie (Phase 2D)
 
 ## 1. Environment Variables & Neon Setup
 
@@ -119,7 +119,15 @@ Set `TEST_DATABASE_URL` in `.env.local` pointing to a **dedicated non-production
 - Branch name: **`test`** (`br-calm-tree-bnusppls`, parent `production`, `default: false`, `primary: false`, free tier).
 - **Important:** `neon branches create` returned `expires_at: undefined` — automatic 7-day expiration is **not** enabled on this branch unless configured explicitly. Delete or reset manually when finished if desired.
 - `.env.local` stores `TEST_DATABASE_URL` (pooled) and `TEST_DATABASE_URL_UNPOOLED` (direct unpooled) without modifying `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, or `JWT_SECRET`.
-- Pending additive migration `20261221000001_cart_approval_challenges` has been deployed to **`test` only**. Review and apply to `production` with `npx prisma migrate deploy` when ready for Phase 2D/production deployment.
+- Pending additive migrations deployed to **`test` only** (review before applying to `production`):
+  1. `20261221000001_cart_approval_challenges`
+  2. `20261222000002_order_restaurant_snapshot`
+
+### Order Checkout & Lifecycle Notes
+
+- Confirmation TTL: `300s` (5 min). High-value threshold: strictly `total_inr > 2000` (`₹1999`/`₹2000` normal, `₹2001`+ requires second-stage challenge returning HTTP `428 HIGH_VALUE_CONFIRMATION_REQUIRED`).
+- Simulator timing (`ORDER_SIMULATION_SCALE = 1`): `PLACED` 0–29s, `ACCEPTED` 30–89s, `PREPARING` 90–179s, `OUT_FOR_DELIVERY` 180–299s, `DELIVERED` 300s+. Simulated progression is distinct from checkout delivery ETA (`prep + travel`).
+- Cancellation policy: allowed during `PLACED` and `ACCEPTED`; rejected in `PREPARING`/`OUT_FOR_DELIVERY`/`DELIVERED`. Refund status is explicitly labeled `SIMULATED_FULL_REFUND` (no real payment processing).
 
 ### Cart Mutation Rules & Error Codes
 
