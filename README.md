@@ -2,9 +2,9 @@
 
 AI-powered food ordering platform built for **India AI Open 2026 — Round 2 (AI Engineer Build Challenge)**.
 
-> **Current status: Phase 4A Complete (Genie Agent Foundation, Authenticated MCP Client & Deterministic Approval Controller)**
+> **Current status: Phase 4B Complete (Real Gemini AI Integration, Deterministic Price Normalization & Authenticated `POST /api/chat`)**
 >
-> Next.js App Router foundation, Neon PostgreSQL (`production` + isolated `test` branch), authentication, profiles, addresses, `POST /api/eval/token`, Haversine/ETA discovery API, persistent transactional cart with server-issued approval challenges, order preview/confirmation/lifecycle/cancellation, the complete 8-tool remote `/mcp` server, and the **DB-backed Genie agent foundation (`GenieMcpClient`, state machine, persistent conversations/memory, AES-256-GCM encrypted `PendingAction`, conservative consent classifier, trusted `ApprovalController`, and `/api/conversations*` routes)** are implemented with zero LLM API keys required. Gemini/Groq LLM integration and the **professional light-blue and white** Web UI are **planned for Phase 4B**.
+> Next.js App Router foundation, Neon PostgreSQL (`production` + isolated `test` branch), authentication, profiles, addresses, `POST /api/eval/token`, Haversine/ETA discovery API, persistent transactional cart with server-issued approval challenges, order preview/confirmation/lifecycle/cancellation, the complete 8-tool remote `/mcp` server, the DB-backed Genie agent foundation (`GenieMcpClient`, state machine, persistent conversations/memory, AES-256-GCM encrypted `PendingAction`, conservative consent classifier, trusted `ApprovalController`, and `/api/conversations*` routes), and **real Gemini (`gemini-3.5-flash-lite`) semantic planning via Vercel AI SDK (`ai@7.1.17` + `@ai-sdk/google@4.0.148`), deterministic strict-vs-inclusive price normalization (`under ₹300` → `max_price: 299`), search-query adjective sanitization, and authenticated `POST /api/chat`** are implemented and verified. The **professional light-blue and white** streaming Web UI and 40-intent evaluation harness remain **planned for the next phase**.
 
 ## Tech Stack
 
@@ -77,6 +77,8 @@ AI-powered food ordering platform built for **India AI Open 2026 — Round 2 (AI
 | `npm run test:integration` | Run live Neon PostgreSQL integration tests (never reseeds) |
 | `npm run test:seed` | Opt-in seed idempotency test (requires `ALLOW_SEED_TEST=1`) |
 | `npm run test:mcp` | Official MCP client smoke test against live `/mcp` endpoint |
+| `npm run test:genie` | Live paced Gemini (`gemini-3.5-flash-lite`) + real `/mcp` 10-scenario verification suite |
+| `npm run check:gemini` | Minimal Gemini API connectivity, model discovery, and function-calling check |
 | `npm run db:generate` | Generate Prisma 7 client into `src/generated/prisma/` |
 | `npm run db:validate` | Validate `prisma/schema.prisma` |
 | `npm run db:migrate` | Run Prisma Migrate dev migrations (requires DB credentials) |
@@ -98,7 +100,8 @@ AI-powered food ordering platform built for **India AI Open 2026 — Round 2 (AI
 | **3A** | Remote stateless `/mcp` Streamable HTTP server (`@modelcontextprotocol/sdk@1.32.3`), Bearer auth, `search_restaurants`, `get_menu`, `view_cart`, official client smoke test | Complete |
 | **3B** | Complete 8-tool MCP contract (`add_to_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`), schema portability fixes, full E2E MCP checkout/guardrail/Inspector verification | Complete |
 | **4A** | Genie agent foundation: `GenieMcpClient` (short-lived internal Bearer → `/mcp`), persistent `Conversation`/`Message`/`PendingAction` (AES-256-GCM), state machine, consent classifier, `ApprovalController`, `/api/conversations*` | Complete *(migration pending on production)* |
-| **4B** | Vercel AI SDK + Gemini/Groq LLM integration & **professional light-blue and white** streaming Web UI | Planned |
+| **4B** | Real Gemini (`gemini-3.5-flash-lite`) integration via `ai@7.1.17` + `@ai-sdk/google@4.0.148` (`generateText` + `Output.object`), deterministic price normalization (`under ₹300` → `299`), query stopword sanitization, `POST /api/chat`, `npm run test:genie` | Complete *(verified on isolated `test` branch)* |
+| **4C** | **Professional light-blue and white** streaming Web UI | Planned |
 | **5** | Dynamic automated eval harness (all 40 intents) & E2E tests | Planned |
 | **6** | Polish, deployment verification, optional bonus features | Planned |
 

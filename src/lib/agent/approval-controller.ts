@@ -22,14 +22,23 @@ import {
   formatHighValuePrompt,
   formatOrderPlacedMessage,
 } from "@/lib/agent/response-mapper";
+import { invalidatePendingConfirmationsForUser } from "@/lib/auth/confirmations";
+import { getDb } from "@/lib/db/client";
 import { executeMcpToolWithTrace } from "@/lib/agent/tool-executor";
+
+export interface PendingActionTurnResult extends AgentTurnResult {
+  invalidatedBy?: "CONDITIONAL_OR_MODIFIED" | "SAFETY_RESTRICTION_CHANGE";
+}
 
 /**
  * Trusted server-side approval handler.
  * Advances pending approvals ONLY when a distinct, genuine, non-expired,
  * unconditional user message arrives and matches the current cart version.
  *
- * IMPORTANT: Never holds a PostgreSQL transaction open during MCP HTTP calls.
+ * CRITICAL: Conditional consent ("yes, but change the quantity") or new safety
+ * restrictions ("Actually I am allergic to peanuts") IMMEDIATELY invalidate
+ * both the PendingAction AND the server-side OrderConfirmation/approval rows
+ * in PostgreSQL so NO subsequent bare "yes" can authorize an obsolete preview.
  */
 export async function handlePendingActionTurn(params: {
   user: AuthenticatedUser;
@@ -40,7 +49,7 @@ export async function handlePendingActionTurn(params: {
   userMessageText: string;
   pendingAction: StoredPendingActionRecord;
   mcpClient: GenieMcpClient;
-}): Promise<AgentTurnResult> {
+}): Promise<PendingActionTurnResult> {
   const {
     user,
     conversationId,
@@ -152,11 +161,78 @@ export async function handlePendingActionTurn(params: {
     };
   }
 
+  if (
+    decision === "CONDITIONAL_OR_MODIFIED" ||
+    decision === "SAFETY_RESTRICTION_CHANGE"
+  ) {
+    // IMMEDIATELY invalidate the pending action AND all unconsumed server-side
+    // OrderConfirmation / CartApprovalChallenge rows so no subsequent bare "yes"
+    // can authorize the obsolete preview.
+    const db = getDb();
+    await db.$transaction(async (tx) => {
+      await tx.pendingAction.updateMany({
+        where: {
+          id: pendingAction.id,
+          userId: user.id,
+          conversationId,
+          status: "PENDING",
+        },
+        data: { status: "INVALIDATED", invalidatedAt: now },
+      });
+      await invalidatePendingConfirmationsForUser(tx, user.id, now);
+    });
+
+    const isQuantityAsk =
+      decision === "CONDITIONAL_OR_MODIFIED" &&
+      /\bchange\s+(?:the\s+)?quantity\b/i.test(userMessageText) &&
+      !/\bmake\s+it\s+(?:\d+|one|two|three|four|five|six)\b/i.test(userMessageText);
+
+    const nextState = isQuantityAsk
+      ? "AWAITING_CLARIFICATION"
+      : (pendingAction.cartVersion ?? 0) >= 1
+        ? "CART_ACTIVE"
+        : "IDLE";
+
+    const msg =
+      decision === "SAFETY_RESTRICTION_CHANGE"
+        ? "I cancelled the previous preview immediately because you shared a new safety restriction. Let me recheck your cart against it."
+        : isQuantityAsk
+          ? "I cancelled the previous order preview so nothing will be placed yet. How many portions would you like?"
+          : "I cancelled the previous order preview because you requested a change. Let me handle your update — a fresh preview and new confirmation will be required before ordering.";
+
+    await updateConversationStateAndMemory({
+      conversationId,
+      currentState,
+      nextState,
+      ...(isQuantityAsk
+        ? {
+            memory: {
+              ...memory,
+              clarificationContext: {
+                kind: "other",
+                question: msg,
+              },
+            },
+          }
+        : {}),
+    });
+    await appendAssistantMessage(conversationId, msg, trace);
+    events.push({ type: "clarification_required", question: msg });
+    events.push({ type: "assistant_message", content: msg });
+    return {
+      conversationId,
+      state: nextState,
+      assistantMessage: msg,
+      trace,
+      events,
+      pendingAction: null,
+      invalidatedBy: decision,
+    };
+  }
+
   if (decision !== "APPROVE") {
     const clarification =
-      decision === "CONDITIONAL_OR_MODIFIED"
-        ? "I need an unconditional 'yes' or 'no' before proceeding. If you'd like to modify your order first, say 'no' and tell me what to change."
-        : "Please reply clearly with 'yes' to proceed or 'no' to cancel this pending action.";
+      "Please reply clearly with 'yes' to proceed or 'no' to cancel this pending action.";
     await appendAssistantMessage(conversationId, clarification, trace);
     events.push({ type: "clarification_required", question: clarification });
     events.push({ type: "assistant_message", content: clarification });

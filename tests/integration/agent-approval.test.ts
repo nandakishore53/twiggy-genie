@@ -132,7 +132,8 @@ describe.skipIf(!hasRequirements)(
       expect(replay.duplicateTurn).toBe(true);
       expect(await db.order.count({ where: { userId: user.id } })).toBe(0);
 
-      // Conditional approval MUST NOT satisfy stage 2!
+      // Conditional approval MUST invalidate the pending preview AND server confirmation
+      // so a subsequent bare "confirm" CANNOT authorize the obsolete order!
       const cond = await processGenieTurn({
         user,
         conversationId: conv.id,
@@ -140,10 +141,51 @@ describe.skipIf(!hasRequirements)(
         clientMessageId: "hv-cond",
         mcpEndpointUrl,
       });
-      expect(cond.state).toBe("AWAITING_HIGH_VALUE_CONFIRMATION");
+      expect(cond.state).toBe("CART_ACTIVE");
+      expect(cond.pendingAction).toBeNull();
       expect(await db.order.count({ where: { userId: user.id } })).toBe(0);
 
-      // Distinct second approval -> places exactly 1 order!
+      // Bare "confirm" after invalidated preview MUST NOT place an order!
+      const afterCond = await processGenieTurn({
+        user,
+        conversationId: conv.id,
+        userMessage: "confirm",
+        clientMessageId: "hv-after-cond",
+        planner: {
+          async planProposals() {
+            return { proposals: [] };
+          },
+        },
+        mcpEndpointUrl,
+      });
+      expect(afterCond.state).not.toBe("ORDER_PLACED");
+      expect(await db.order.count({ where: { userId: user.id } })).toBe(0);
+
+      // Fresh preview + two distinct unconditional approvals -> places exactly 1 order!
+      const freshPrev = await processGenieTurn({
+        user,
+        conversationId: conv.id,
+        userMessage: "preview again",
+        clientMessageId: "hv-fresh-prev",
+        planner: {
+          async planProposals() {
+            return { proposals: [{ tool: "preview_order", args: {} }] };
+          },
+        },
+        mcpEndpointUrl,
+      });
+      expect(freshPrev.state).toBe("AWAITING_ORDER_CONFIRMATION");
+
+      const stage1 = await processGenieTurn({
+        user,
+        conversationId: conv.id,
+        userMessage: "yes",
+        clientMessageId: "hv-fresh-1",
+        mcpEndpointUrl,
+      });
+      expect(stage1.state).toBe("AWAITING_HIGH_VALUE_CONFIRMATION");
+      expect(await db.order.count({ where: { userId: user.id } })).toBe(0);
+
       const t3 = await processGenieTurn({
         user,
         conversationId: conv.id,

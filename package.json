@@ -13,6 +13,7 @@
     "test:seed": "vitest run tests/seed",
     "test:mcp": "tsx scripts/mcp-smoke-test.ts",
     "check:gemini": "tsx scripts/check-gemini.ts",
+    "test:genie": "tsx scripts/test-genie.ts",
     "db:generate": "prisma generate",
     "db:validate": "prisma validate",
     "db:migrate": "prisma migrate dev",
@@ -21,12 +22,14 @@
     "dataset:validate": "tsx scripts/validate-dataset.ts"
   },
   "dependencies": {
+    "@ai-sdk/google": "^4.0.148",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "@neon/config": "^1.18.1",
     "@neon/env": "^2.1.30",
     "@neondatabase/serverless": "^1.2.2",
     "@prisma/adapter-neon": "^7.10.1",
     "@prisma/client": "^7.10.1",
+    "ai": "^7.1.17",
     "bcryptjs": "^3.0.3",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",

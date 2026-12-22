@@ -1,4 +1,4 @@
-# Development Guide — Twiggy Genie (Phase 4A)
+# Development Guide — Twiggy Genie (Phase 4B)
 
 ## 1. Environment Variables & Neon Setup
 
@@ -20,7 +20,7 @@ Copy-Item .env.example .env.local
    ```powershell
    node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
    ```
-6. Keep `GEMINI_API_KEY` and `GROQ_API_KEY` blank for now — they are only required in Phase 4.
+6. `GEMINI_MODEL=gemini-3.5-flash-lite` (optional non-secret override) and `GEMINI_API_KEY` (required only for live Genie chat, `npm run check:gemini`, and `npm run test:genie`; never required for builds, lint, typecheck, or unit tests). `GROQ_API_KEY` remains optional/unused.
 
 ### Environment Precedence
 
@@ -123,6 +123,14 @@ Set `TEST_DATABASE_URL` in `.env.local` pointing to a **dedicated non-production
   1. `20261221000001_cart_approval_challenges`
   2. `20261222000002_order_restaurant_snapshot`
   3. `20261222000003_agent_conversations_pending_actions`
+
+### Phase 4B Gemini AI Environment Variables & Diagnostics
+
+- `GEMINI_API_KEY`: server-only Google AI Studio free-tier API key (never prefixed with `NEXT_PUBLIC_`, never logged or committed).
+- `GEMINI_MODEL`: defaults to `gemini-3.5-flash-lite` (verified free-tier model with native structured output via Vercel AI SDK `generateText` + `Output.object`).
+- `npm run check:gemini`: verifies model discovery, text generation, and function calling.
+- `npm run test:genie`: runs 10 paced live Gemini + real `/mcp` scenarios against `TEST_DATABASE_URL` (`3s` pacing, graceful stop on `429`, cleans synthetic users in `finally`).
+- Authenticated chat route: `POST /api/chat` (`{ conversationId, message, clientMessageId? }`), returns `Cache-Control: no-store`, structured payload, sanitized tool trace, usage metrics, and pending approval state.
 
 ### Phase 4A Agent Environment Variables
 

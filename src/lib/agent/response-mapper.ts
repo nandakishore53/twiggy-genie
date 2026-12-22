@@ -36,14 +36,49 @@ export function formatHighValuePrompt(params: {
   return `This is a high-value order totaling ₹${params.totalInr} (above ₹${params.thresholdInr}). No order has been placed yet. Please reply 'yes' again to give your second and final confirmation, or 'no' to cancel.`;
 }
 
+const QTY_WORDS: Record<number, string> = {
+  1: "One",
+  2: "Two",
+  3: "Three",
+  4: "Four",
+  5: "Five",
+};
+
+function pluralizeDishName(name: string, quantity: number): string {
+  const clean = name.replace(/\s*\((?:Regular|Special|Combo|Large|Half|Full)\)\s*$/i, "").trim();
+  if (quantity === 1) return clean;
+  if (/s$/i.test(clean)) return clean;
+  return `${clean}s`;
+}
+
 export function formatBudgetApprovalPrompt(params: {
   currentBudgetInr: number;
   proposedTotalInr: number;
   exceededByInr: number;
   dishId: string;
+  dishName?: string;
   quantity: number;
+  strictUnderBudgetInr?: number | null;
+  isHinglish?: boolean;
 }): string {
-  return `Adding ${params.quantity} × ${params.dishId} would bring your cart to ₹${params.proposedTotalInr}, which exceeds your active budget of ₹${params.currentBudgetInr} by ₹${params.exceededByInr}. Your permanent profile budget will not change. Reply 'yes' to approve this one-order budget increase, or 'no' to keep your current cart.`;
+  const label = params.dishName
+    ? `${QTY_WORDS[params.quantity] ?? params.quantity} ${pluralizeDishName(params.dishName, params.quantity)}`
+    : `${params.quantity} × ${params.dishId}`;
+
+  const budgetPhrase =
+    params.strictUnderBudgetInr && params.strictUnderBudgetInr > 0
+      ? `stay under ₹${params.strictUnderBudgetInr}`
+      : `stay within ₹${params.currentBudgetInr}`;
+
+  if (params.isHinglish) {
+    const hinglishBudget =
+      params.strictUnderBudgetInr && params.strictUnderBudgetInr > 0
+        ? `₹${params.strictUnderBudgetInr} ke andar`
+        : `₹${params.currentBudgetInr} ke budget mein`;
+    return `${label} ka total ₹${params.proposedTotalInr} hoga, jo aapke ${hinglishBudget} rehne ki limit se zyada hai. Aapka permanent profile budget nahi badlega. Is order ke liye budget badhane ke liye 'yes' reply karein, ya current cart rakhne ke liye 'no'.`;
+  }
+
+  return `${label} would cost ₹${params.proposedTotalInr}. You asked to ${budgetPhrase}. Would you like to increase your budget for this order? Your permanent profile budget will not change. Reply 'yes' to approve or 'no' to keep your current cart.`;
 }
 
 export function formatRestaurantSwitchPrompt(params: {

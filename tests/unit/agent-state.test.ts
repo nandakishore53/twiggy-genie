@@ -94,6 +94,10 @@ describe("Conservative consent classifier (unit)", () => {
     }
     expect(classifyConsent("Yes, but change it to two")).toBe("CONDITIONAL_OR_MODIFIED");
     expect(classifyConsent("Yes, if it is under ₹200")).toBe("CONDITIONAL_OR_MODIFIED");
+    expect(classifyConsent("Yes, but change the quantity.")).toBe("CONDITIONAL_OR_MODIFIED");
+    expect(classifyConsent("Yes, but remove the paneer.")).toBe("CONDITIONAL_OR_MODIFIED");
+    expect(classifyConsent("Actually I am allergic to peanuts.")).toBe("SAFETY_RESTRICTION_CHANGE");
+    expect(classifyConsent("Yes, but I am allergic to peanuts.")).toBe("SAFETY_RESTRICTION_CHANGE");
   });
 });
 

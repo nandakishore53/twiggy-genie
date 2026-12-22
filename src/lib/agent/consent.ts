@@ -1,7 +1,10 @@
+import { hasNewSafetyRestriction } from "@/lib/agent/llm/constraint-normalizer";
+
 export type ConsentDecision =
   | "APPROVE"
   | "DECLINE"
   | "CONDITIONAL_OR_MODIFIED"
+  | "SAFETY_RESTRICTION_CHANGE"
   | "UNKNOWN";
 
 const EXACT_APPROVE_PHRASES = new Set([
@@ -65,19 +68,29 @@ const EXACT_DECLINE_PHRASES = new Set([
 ]);
 
 const CONDITIONAL_OR_MODIFICATION_MARKERS =
-  /\b(but|if|unless|however|change|make it|instead|replace|swap|remove|add|under|below|less|more|cheaper|later|maybe|possibly|wait|first|after|question)\b/i;
+  /\b(but|if|unless|however|change|make it|instead|replace|swap|remove|add|under|below|less|more|cheaper|later|maybe|possibly|wait|first|after|question|quantity|portions?|count|actually)\b/i;
+
+const DIRECT_MODIFICATION_PHRASES =
+  /\b(change\s+the\s+quantity|change\s+quantity|make\s+it\s+\w+|remove\s+|replace\s+|swap\s+|actually\s+|instead\s+|add\s+one|drop\s+the|cancel\s+and\s+change|if\s+it\s+costs)\b/i;
 
 const NEGATION_MARKERS = /\b(not|no|never|don't|dont|won't|wont|can't|cant|mat|nahi)\b/i;
 
 /**
  * Conservative exact-phrase consent classifier.
  * Never uses substring approval matching, never accepts conditions/modifications,
- * and explicitly rejects double-approvals ("yes yes"), questions, quoted content,
- * or injected restaurant instructions.
+ * detects newly stated safety restrictions (diet/allergies), and explicitly
+ * rejects double-approvals ("yes yes"), questions, quoted content, or injected
+ * restaurant instructions.
  */
 export function classifyConsent(rawMessage: string): ConsentDecision {
   const trimmed = rawMessage.trim();
   if (!trimmed) return "UNKNOWN";
+
+  // Newly stated allergy or dietary restriction MUST ALWAYS invalidate an active
+  // checkout confirmation immediately and trigger cart revalidation.
+  if (hasNewSafetyRestriction(trimmed)) {
+    return "SAFETY_RESTRICTION_CHANGE";
+  }
 
   // Normalize punctuation (trailing periods/exclamations/commas) and whitespace.
   const normalized = trimmed
@@ -118,7 +131,7 @@ export function classifyConsent(rawMessage: string): ConsentDecision {
   }
 
   // Any message combining affirmative tokens with conditions/modifications
-  // ("yes, but change it to two", "yes if under 200") stays non-approving.
+  // ("yes, but change it to two", "yes if under 200") MUST invalidate stale previews.
   if (
     /\b(yes|yeah|confirm|proceed|go ahead|haan|theek hai)\b/i.test(
       normalized,
@@ -126,6 +139,11 @@ export function classifyConsent(rawMessage: string): ConsentDecision {
     (CONDITIONAL_OR_MODIFICATION_MARKERS.test(normalized) ||
       NEGATION_MARKERS.test(normalized))
   ) {
+    return "CONDITIONAL_OR_MODIFIED";
+  }
+
+  // Explicit modification request even without leading "yes".
+  if (DIRECT_MODIFICATION_PHRASES.test(normalized)) {
     return "CONDITIONAL_OR_MODIFIED";
   }
 

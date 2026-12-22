@@ -1,6 +1,6 @@
 # Twiggy Genie — Architecture Overview
 
-> **Scope note:** This document describes both the **implemented Phase 1B–4A foundation** and the **approved target architecture** for Phases 4B–5. Each section clearly marks what is already built vs. planned.
+> **Scope note:** This document describes both the **implemented Phase 1B–4B architecture** and the **approved target architecture** for Phases 4C–5. Each section clearly marks what is already built vs. planned.
 
 ## 1. Confirmed Architectural Principles
 
@@ -176,17 +176,31 @@ sequenceDiagram
 - **Deterministic State Machine & Policy (`state-machine.ts`, `tool-policy.ts`):** 10 explicit states with guarded transitions (`AWAITING_BUDGET_APPROVAL` cannot jump to `ORDER_PLACED`). Model proposals cannot supply `user_id`, `cart_id`, tokens, boolean shortcuts, or prices, and cannot invoke `place_order`, `cancel_order`, or `add_to_cart(mode="clear")` without trusted controller authorization.
 - **Conservative Consent & Distinct-Turn Approvals (`consent.ts`, `approval-controller.ts`):** Exact-phrase matching (plus conservative Hinglish `haan`/`nahi`/`theek hai`) rejects substrings, conditions, modifications, questions, quotes, injections, and double-approvals (`"yes yes"`). Atomic compare-and-set claiming enforces `originatingMessageId !== approvalMessageId`, `expiresAt > now`, and live cart-version match across conversations.
 
-## 10. Future Frontend Visual Theme Decision
+## 10. Real Gemini AI Planner & `POST /api/chat` Orchestrator (Implemented — Phase 4B)
 
-- **Approved Palette:** Professional **light-blue and white** visual theme (clean, accessible contrast, modern delivery & AI workspace feel) for the upcoming Phase 4 Web UI. Not implemented during Phase 3A.
+- **Provider & SDK (`src/lib/agent/llm/gemini-provider.ts`):** Lazy direct Google Gemini access via `@ai-sdk/google@4.0.148` (`createGoogleGenerativeAI`) and `ai@7.1.17` (`generateText` + `Output.object` with Zod v4 `geminiSemanticPlanSchema`). Zero paid AI gateways; builds, lint, typecheck, and unit tests require **no** `GEMINI_API_KEY`.
+- **Selected Free-Tier Model:** `GEMINI_MODEL=gemini-3.5-flash-lite` (default fallback in code, `temperature: 0`, `maxOutputTokens: 512`, `25s` abort timeout, 1 bounded retry for transient `PROVIDER_UNAVAILABLE`).
+- **Deterministic Price Normalization & Query Sanitization (`constraint-normalizer.ts`):**
+  - Converts strict English/Hinglish bounds (`under/below/less than/cheaper than`, `ke andar/se kam`, `₹300`/`Rs 300`/`2k`/`500 bucks`) deterministically to `amount - 1` (`under ₹300` → inclusive `max_price: 299`), overriding LLM mistakes like `max_price: 300` while preventing double subtraction.
+  - Preserves inclusive bounds (`within/at most/up to/tak`) verbatim (`amount`).
+  - Strips non-literal filter adjectives/stopwords (`spicy`, `vegetarian`, `cheap`, `food`, `kuch`, `dikhao`) from `query`/`dish_name` while preserving literal dish/restaurant names (e.g., `"Spice House 7"`, `"chicken biryani"`).
+- **Privacy-Minimal Context & Error Handling (`context-builder.ts`, `model-errors.ts`, `usage-tracker.ts`):** Omits passwords, JWTs, MCP tokens, confirmations, API keys, street addresses, and exact coordinates from prompts. Classifies provider errors (`MISSING_API_KEY`, `AUTH_ERROR`, `RATE_LIMITED`, `PROVIDER_UNAVAILABLE`, `TIMEOUT`, `INVALID_MODEL_OUTPUT`) with credential redaction. Tracks real tokens, latency, `actualBilledCostUsd: 0`, and rough commercial equivalent estimate.
+- **Orchestrator (`chat-orchestrator.ts`) & Route (`POST /api/chat`):**
+  - Enforces `requireAuth()` (cookie CSRF or Bearer token), conversation ownership, `(conversationId, clientMessageId)` idempotency (`duplicateTurn: true` with 0 Gemini calls), and `Cache-Control: no-store`.
+  - Runs `ApprovalController` **before** calling Gemini on active pending actions (saves quota on clear `yes`/`no` turns).
+  - Never exposes `place_order`, `cancel_order`, or raw approval tokens to the LLM; executes all commerce calls strictly through the real authenticated `/mcp` client (`maxToolCalls = 6`).
 
-## 10. Evaluation Integrity (Target — Phase 5)
+## 11. Future Frontend Visual Theme Decision
+
+- **Approved Palette:** Professional **light-blue and white** visual theme (clean, accessible contrast, modern delivery & AI workspace feel) for the upcoming Phase 4C Web UI. Not implemented yet.
+
+## 12. Evaluation Integrity (Target — Phase 5)
 
 - All 40 sample intents from `dataset/intents.json` will be evaluated dynamically against the actual seeded catalog and real `/mcp` tool responses.
 - Never hardcode expected pass/fail outcomes by intent ID.
 - Note on verified dataset counts: Intent #8 (Mumbai) has **23** open chicken biryani dishes; Intent #13 (Bengaluru) has **36** eligible veg, tree-nut-free desserts ≤ ₹150. Intents whose requested dishes genuinely do not exist in the dataset (e.g., Paneer Biryani in Pune, soy-free Chinese anywhere) must result in honest refusals or safe alternatives — never fabricated items.
 
-## 11. Project Folder Structure
+## 13. Project Folder Structure
 
 ```text
 twiggy-genie/
