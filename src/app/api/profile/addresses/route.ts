@@ -3,6 +3,7 @@ import { invalidatePendingConfirmationsForUser } from "@/lib/auth/confirmations"
 import { requireAuth } from "@/lib/auth/require-user";
 import { SAFE_ADDRESS_SELECT } from "@/lib/auth/types";
 import { getDb } from "@/lib/db/client";
+import { INTERACTIVE_TX_OPTIONS, lockUserCart } from "@/lib/db/tx";
 import { createAddressSchema } from "@/lib/validation/profile";
 
 export async function GET(request: Request) {
@@ -31,6 +32,7 @@ export async function POST(request: Request) {
     const db = getDb();
 
     const created = await db.$transaction(async (tx) => {
+      await lockUserCart(tx, auth.user.id);
       const existingCount = await tx.address.count({
         where: { userId: auth.user.id },
       });
@@ -62,7 +64,7 @@ export async function POST(request: Request) {
       }
 
       return address;
-    });
+    }, INTERACTIVE_TX_OPTIONS);
 
     return jsonOk({ address: created }, 201);
   } catch (err) {

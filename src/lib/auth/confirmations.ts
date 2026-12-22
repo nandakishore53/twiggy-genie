@@ -10,35 +10,35 @@ export async function invalidatePendingConfirmationsForUser(
   userId: string,
   now: Date = new Date(),
 ): Promise<number> {
-  const [confirmations] = await Promise.all([
-    tx.orderConfirmation.updateMany({
-      where: {
-        userId,
-        consumedAt: null,
-        invalidatedAt: null,
-        stage: {
-          in: [
-            "PREVIEWED",
-            "HIGH_VALUE_CHALLENGE_ISSUED",
-            "HIGH_VALUE_CONFIRMED",
-          ],
-        },
+  const confirmations = await tx.orderConfirmation.updateMany({
+    where: {
+      userId,
+      consumedAt: null,
+      invalidatedAt: null,
+      stage: {
+        in: [
+          "PREVIEWED",
+          "HIGH_VALUE_CHALLENGE_ISSUED",
+          "HIGH_VALUE_CONFIRMED",
+        ],
       },
-      data: {
-        stage: "INVALIDATED",
-        invalidatedAt: now,
-      },
-    }),
-    tx.cartApprovalChallenge.updateMany({
-      where: {
-        userId,
-        consumedAt: null,
-        invalidatedAt: null,
-      },
-      data: {
-        invalidatedAt: now,
-      },
-    }),
-  ]);
+    },
+    data: {
+      stage: "INVALIDATED",
+      invalidatedAt: now,
+    },
+  });
+
+  await tx.cartApprovalChallenge.updateMany({
+    where: {
+      userId,
+      consumedAt: null,
+      invalidatedAt: null,
+    },
+    data: {
+      invalidatedAt: now,
+    },
+  });
+
   return confirmations.count;
 }

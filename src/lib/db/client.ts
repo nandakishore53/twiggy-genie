@@ -9,6 +9,7 @@ neonConfig.webSocketConstructor = ws;
 
 const globalForPrisma = globalThis as typeof globalThis & {
   __twiggyPrisma?: PrismaClient;
+  __twiggyPrismaUrl?: string;
 };
 
 function createPrismaClient(connectionString: string): PrismaClient {
@@ -21,17 +22,25 @@ function createPrismaClient(connectionString: string): PrismaClient {
 
 /**
  * Lazily returns a singleton PrismaClient backed by Neon's pooled connection string.
+ * Reuses the pool across warm serverless invocations and production server requests,
+ * while recreating automatically if DATABASE_URL changes (e.g. isolated test runners).
  * Safe to import during static builds because no connection is created until called.
  */
 export function getDb(): PrismaClient {
-  if (globalForPrisma.__twiggyPrisma) {
+  const { DATABASE_URL } = getDatabaseEnv();
+  if (
+    globalForPrisma.__twiggyPrisma &&
+    globalForPrisma.__twiggyPrismaUrl === DATABASE_URL
+  ) {
     return globalForPrisma.__twiggyPrisma;
   }
-  const { DATABASE_URL } = getDatabaseEnv();
-  const client = createPrismaClient(DATABASE_URL);
-  if (process.env.NODE_ENV !== "production") {
-    globalForPrisma.__twiggyPrisma = client;
+  if (globalForPrisma.__twiggyPrisma) {
+    // Fire-and-forget cleanup of superseded pool when switching database URLs.
+    void globalForPrisma.__twiggyPrisma.$disconnect().catch(() => {});
   }
+  const client = createPrismaClient(DATABASE_URL);
+  globalForPrisma.__twiggyPrisma = client;
+  globalForPrisma.__twiggyPrismaUrl = DATABASE_URL;
   return client;
 }
 
@@ -40,5 +49,6 @@ export async function disconnectDb(): Promise<void> {
   if (globalForPrisma.__twiggyPrisma) {
     await globalForPrisma.__twiggyPrisma.$disconnect();
     globalForPrisma.__twiggyPrisma = undefined;
+    globalForPrisma.__twiggyPrismaUrl = undefined;
   }
 }

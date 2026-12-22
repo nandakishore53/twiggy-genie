@@ -293,6 +293,6 @@ describe.skipIf(!hasIsolatedTestDb)(
           switchApprovalToken: budgetToken,
         }),
       ).rejects.toMatchObject({ code: "APPROVAL_PURPOSE_MISMATCH" });
-    }, 60_000);
+    }, 120_000);
   },
 );

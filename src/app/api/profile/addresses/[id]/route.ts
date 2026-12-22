@@ -3,6 +3,7 @@ import { invalidatePendingConfirmationsForUser } from "@/lib/auth/confirmations"
 import { requireAuth } from "@/lib/auth/require-user";
 import { SAFE_ADDRESS_SELECT } from "@/lib/auth/types";
 import { getDb } from "@/lib/db/client";
+import { INTERACTIVE_TX_OPTIONS, lockUserCart } from "@/lib/db/tx";
 import { updateAddressSchema } from "@/lib/validation/profile";
 
 export async function PATCH(
@@ -18,6 +19,7 @@ export async function PATCH(
     const db = getDb();
 
     const updated = await db.$transaction(async (tx) => {
+      await lockUserCart(tx, auth.user.id);
       const existing = await tx.address.findFirst({
         where: { id, userId: auth.user.id },
       });
@@ -66,7 +68,7 @@ export async function PATCH(
 
       await invalidatePendingConfirmationsForUser(tx, auth.user.id);
       return nextAddress;
-    });
+    }, INTERACTIVE_TX_OPTIONS);
 
     return jsonOk({ address: updated });
   } catch (err) {
@@ -85,6 +87,7 @@ export async function DELETE(
     const db = getDb();
 
     const result = await db.$transaction(async (tx) => {
+      await lockUserCart(tx, auth.user.id);
       const existing = await tx.address.findFirst({
         where: { id, userId: auth.user.id },
       });
@@ -117,7 +120,7 @@ export async function DELETE(
       }
 
       return { deletedId: existing.id, promotedDefaultId };
-    });
+    }, INTERACTIVE_TX_OPTIONS);
 
     return jsonOk(result);
   } catch (err) {
