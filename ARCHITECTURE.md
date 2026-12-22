@@ -1,0 +1,151 @@
+# Twiggy Genie — Architecture Overview
+
+> **Scope note:** This document describes both the **implemented Phase 1B–2C foundation** and the **approved target architecture** for Phases 2D–5. Each section clearly marks what is already built vs. planned.
+
+## 1. Confirmed Architectural Principles
+
+1. **Single repository, strictly separated modules:** UI, REST routes, MCP server, AI orchestration, commerce services, guardrails, auth, database client, and validation live in dedicated directories under `src/lib/`.
+2. **Zero duplicated commerce logic:** *(Planned Phases 2–3)* REST handlers and MCP tools will both call the same shared services in `src/lib/commerce/`.
+3. **Genie uses the real MCP server:** *(Planned Phase 4)* Genie will connect via an authenticated MCP client to the actual `/mcp` Streamable HTTP endpoint.
+4. **All critical state persisted in PostgreSQL:** Users, addresses, carts, active conversational constraints, confirmations, orders, conversations, messages, and eval runs are stored in Neon PostgreSQL — no in-memory global state.
+5. **Deterministic server-side guardrails:** *(Planned Phase 3)* Diet, allergen, closed-restaurant, budget, ETA, ownership, price integrity, and confirmation rules are enforced in code, never solely by LLM prompts.
+6. **Zero-cost free-tier target:** Runs cleanly on Vercel Hobby, Neon Free, and free-tier Gemini/Groq APIs. Builds, linting, type checks, and database scripts require **no** LLM API keys.
+
+## 2. Key Confirmed Business Rules
+
+| Rule | Confirmed Decision |
+|---|---|
+| Official IDs | Preserve `R001`–`R120` and `D0001`–`D3000` verbatim |
+| Pricing | Integer INR rupees only; `deliveryFeeInr = 0`, `taxInr = 0` in v1 |
+| Availability | `Restaurant.isOpen` is authoritative; `openHours` is informational |
+| Cart model | Single active restaurant per cart; switching requires explicit approval |
+| Dish names | Never treated as unique (739 duplicate `(restaurantId, name)` pairs in official dataset) |
+| Spice level | Valid range `0–5` (official dataset contains 430 dishes at level `0`) |
+| Confirmation expiry | `300` seconds (5 minutes) |
+| High-value orders | Strictly `totalInr > 2000` requires a **separate server-issued second-step challenge** |
+| Order simulator | `PLACED` 0–30s → `ACCEPTED` 30–90s → `PREPARING` 90–180s → `OUT_FOR_DELIVERY` 180–300s → `DELIVERED` 300s+ (`CANCELLED` overrides progression) |
+| Cancellation policy | Allowed only during `PLACED` and `ACCEPTED` |
+| Eval fallback coords | City centroid computed from the city's restaurants |
+| Prompt injection | Raw restaurant descriptions stored as inert data; omitted from LLM prompts when structured fields suffice |
+| Dataset redistribution | Excluded from Git via `.gitignore`; kept locally in `dataset/` |
+
+## 3. Authentication & Profile Architecture (Implemented — Phase 2A)
+
+- **Dual credential model:**
+  - Browser web app uses `twiggy_session` **HttpOnly**, `SameSite=Lax`, `Path=/`, `Secure` in production cookies (`7d` expiry). No tokens are stored in `localStorage`.
+  - API, evaluation, and future `/mcp` clients use `Authorization: Bearer <token>` (`24h` expiry).
+- **Strict JWT validation (`jose`, `HS256` only):** Enforces algorithm allowlist (`HS256`), signature, `exp`, `iss: "twiggy-genie"`, separated audiences (`twiggy-genie-web` for cookies, `twiggy-genie-api` for bearer/eval tokens), `sub`, `jti`, `iat`, and `purpose` (`session` | `eval` | `api`).
+- **No authoritative profile claims in JWT:** Diet, allergens, budget, email, and addresses are **never** embedded in JWTs. Every authenticated request reloads the live user from PostgreSQL via `SAFE_USER_SELECT` (never exposes `passwordHash`).
+- **Conflicting credential rejection & CSRF:** Simultaneous cookie + bearer credentials for different users fail with `401`. Cookie-authenticated state-changing requests (`POST`, `PATCH`, `DELETE`) verify `Origin`/`Referer` via `verifyCsrfOrigin()`.
+- **Logout semantics:** `POST /api/auth/logout` expires and clears the HttpOnly cookie immediately. Because JWTs are stateless, any previously extracted raw token remains valid until `exp`.
+- **Passwords:** `bcryptjs` cost `12`, min 8 chars, max 72 UTF-8 bytes. Constant-time dummy comparison blocks enumeration and prevents password login for `EVAL` users.
+- **Competition evaluation endpoint:** `POST /api/eval/token` creates a fresh isolated `EVAL` user, approximate city-centroid fallback `Address`, and empty `Cart` inside a Prisma transaction and returns strictly `{ "token": "..." }` (`HTTP 200`).
+- **Allergen normalization & confirmation invalidation:** Recognized aliases (`Peanuts → peanut`, `Tree nuts → tree_nut`, etc.) are normalized; unknown allergens are rejected explicitly. Updating `diet`, `allergens`, `defaultBudgetInr`, `city`, or default address invalidates pending `OrderConfirmation` rows transactionally.
+
+## 4. Discovery, ETA & Eligibility Engine (Implemented — Phase 2B)
+
+- **Shared services (`src/lib/commerce/`):** `restaurant-service.ts`, `menu-service.ts`, `dish-search.ts`, `location.ts`, and `search-ranking.ts` serve both REST routes and future MCP tools (`search_restaurants`, `get_menu`). Each endpoint executes at most 1 location lookup + 1 batched Prisma query (zero N+1).
+- **Single-dish combined semantics:** A restaurant matches combined filters only when **at least one individual dish** satisfies ALL active constraints simultaneously (never combining price of dish A with allergen safety of dish B).
+- **Deterministic eligibility (`src/lib/guardrails/`):**
+  - `diet.ts`: `veg` → veg only; `jain` → veg + `jainFriendly: true`; `eggetarian` → veg + egg; `nonveg` → all. Query flags (`veg_only=false`) can never weaken profile restrictions.
+  - `allergens.ts`: Strict union of profile allergens + exclusions; treats missing/malformed allergen metadata conservatively; phrasing uses `"No listed <allergen> allergen"`.
+  - `budget.ts`: Stricter active ceiling wins; omitted budgets never add artificial defaults.
+  - `eligibility.ts`: Single-dish evaluator returning structured reason codes.
+- **Haversine distance & ETA (`src/lib/geo/`):** Great-circle distance with Earth radius `6371 km` (unrounded before travel time), `roadDistanceKm = haversineKm * 1.3`, `deliverySpeedKmh = 20`, `travelMinutes = max(5, ceil((roadDistanceKm / 20) * 60))`, `etaMinutes = prepMinutes + travelMinutes`. Restaurant ETA uses the fastest qualifying dish; cart ETA helper uses `max(prepMinutes) + travelMinutes` (parallel prep assumption).
+- **Location fallback:** Uses the user's default address only when it matches the target city; otherwise falls back to the approximate city centroid without modifying saved addresses.
+- **Prompt-injection resistance:** Raw restaurant `description` is omitted from all search/details/menu DTOs.
+- **Sorting & pagination:** `relevance`, `rating_desc`, `price_asc`, `price_desc`, `eta_asc`, `distance_asc` with deterministic ID tie-breaking, applied strictly after filtering.
+
+## 5. Persistent Cart & Transactional Guardrails (Implemented — Phase 2C)
+
+- **Shared service (`src/lib/commerce/cart-service.ts`):** `getCart`, `mutateCart` (unified `increment`/`set`/`remove`/`replace`/`clear` contract ready for Phase 3 MCP `add_to_cart`), `addItem`, `incrementQuantity`, `setQuantity`, `removeItem`, `replaceItem`, `clearCart`, `validateCart`, `invalidateCartConfirmations`.
+- **Server-issued approval challenges (`CartApprovalChallenge`, `cart-approvals.ts`):** Boolean shortcuts (`approve_budget_override`, `approve_restaurant_switch`) are rejected by strict Zod schemas. When `BUDGET_EXCEEDED` or `MIXED_RESTAURANT_CART` occurs, the server persists a hashed (`SHA-256`), single-use, 3-minute challenge bound to `userId`, `cartId`, `cartVersion`, `purpose`, and `proposedOperationHash`. Challenges are separate from `OrderConfirmation` (cannot authorize checkout or cross purposes), invalidated by any cart or profile mutation, and atomically consumed inside the Prisma transaction. Always validated whenever supplied — even if a stored override ceiling already covers the total.
+- **External MCP trust boundary:** External MCP clients must surface `approval_challenge` metadata to the human user and only re-submit `budget_approval_token` or `switch_approval_token` after an explicit user approval event. LLMs cannot mint tokens or weaken permanent profile restrictions.
+- **Atomic replacement & optimistic concurrency:** Every content mutation runs inside a Prisma transaction using conditional `updateMany({ where: { id, version } })` with bounded retries (`MAX_OPTIMISTIC_RETRIES = 3`). Failed mutations roll back completely without modifying version, items, or constraints. Every successful mutation increments `cart.version` and invalidates pending `OrderConfirmation` rows.
+- **Persistent conversational constraints (`cart-constraints.ts`):** Stored on `Cart.activeConstraints`; omitted args never erase prior limits. Stricter bounds win automatically unless the user explicitly approves a one-order budget override (`approve_budget_override: true`). Clearing an order optionally resets order-specific constraints while never weakening permanent profile restrictions.
+- **Budget, quantity & high-value threshold:** Max `50` per dish (`MAX_QUANTITY_PER_DISH`), strict JSON integer validation, zero fees/tax in v1, safe-integer arithmetic, `requires_high_value_confirmation = totalInr > 2000`.
+- **Non-trapping cleanup:** Reducing quantities and removing/clearing items remain allowed even when a profile change makes an existing cart checkout-ineligible (`GET /api/cart` revalidates and surfaces violations without silently deleting items).
+- **Combined auth+address lookup:** `requireAuth()` fetches the user and default address in a single Prisma query (`SAFE_USER_WITH_DEFAULT_ADDRESS_SELECT`) to eliminate an extra cross-region round trip per request.
+
+## 6. Database Schema (Implemented — Phase 1B/1C)
+
+Defined in [prisma/schema.prisma](./prisma/schema.prisma) using Prisma 7 (`provider = "prisma-client"`, output `src/generated/prisma/`, Neon adapter via `prisma.config.ts`). Deployed to Neon PostgreSQL 18 (`production` branch) via reproducible migration `prisma/migrations/20261221000000_init/migration.sql` (includes PostgreSQL `CHECK` constraints for prices, spice levels `0–5`, ratings, coordinates, versions, quantities, totals, user budget, Jain-is-veg invariant, and eval counts). Runtime uses pooled `DATABASE_URL`; migrations prefer `DIRECT_URL` or Neon's `DATABASE_URL_UNPOOLED`.
+
+### Enums
+- `UserDiet`: `veg`, `jain`, `eggetarian`, `nonveg`
+- `UserType`: `STANDARD`, `EVAL`
+- `DishVegType`: `veg`, `egg`, `nonveg`
+- `OrderStatus`: `PLACED`, `ACCEPTED`, `PREPARING`, `OUT_FOR_DELIVERY`, `DELIVERED`, `CANCELLED`
+- `ConfirmationStage`: `PREVIEWED`, `HIGH_VALUE_CHALLENGE_ISSUED`, `HIGH_VALUE_CONFIRMED`, `CONSUMED`, `INVALIDATED`, `EXPIRED`
+- `MessageRole`: `SYSTEM`, `USER`, `ASSISTANT`, `TOOL`
+
+### Models & Relationships
+1. **`User`** — Accounts (`STANDARD` and `EVAL` via explicit `userType` + `isEvalUser`), nullable unique `email`/`passwordHash` for isolated evaluation users, `diet`, `allergens[]`, `defaultBudgetInr`.
+2. **`Address`** — User-owned delivery addresses with `lat`/`lng`, `isDefault`, and `version` (for binding order confirmations to the address version).
+3. **`Restaurant`** — Official catalog (`R001`–`R120`), raw `description` preserved as inert untrusted data, authoritative `isOpen`, informational `openHours`, `priceBand`.
+4. **`Dish`** — Official menu items (`D0001`–`D3000`), `restaurantId` FK (`onDelete: Restrict`), non-unique `name`, `vegType`, `jainFriendly`, `spiceLevel` (`0–5`), `allergens[]`, integer `priceInr`, `prepMinutes`, `rating`.
+5. **`Cart`** — One active cart per user (`userId` unique), optional `restaurantId`, monotonic `version` (incremented on every mutation to invalidate stale confirmations), persisted `activeConstraints` JSON.
+6. **`CartItem`** — Unique `(cartId, dishId)`, positive integer `quantity`, `dish` FK (`onDelete: Restrict`).
+7. **`OrderConfirmation`** — Persistent server-controlled confirmation state. Stores **only SHA-256 hashes** (`tokenHash`, `highValueChallengeHash`), never raw tokens. Binds to `userId`, `cartId` (nullable + `onDelete: SetNull` so cart cleanup never wipes audit rows), `cartVersion`, `cartSnapshotHash`, `addressVersion`/`addressSnapshot`, `constraintsSnapshot`, `expiresAt`, `stage`, and `requiresHighValueConfirm`.
+8. **`Order`** — Historical order record with `onDelete: Restrict` to `User`, `Restaurant`, and unique `OrderConfirmation` (guaranteeing one confirmation cannot produce duplicate orders). Stores immutable `addressSnapshot`, `constraintsSnapshot`, integer totals, `status`, `etaMinutes`, `placedAt`, cancellation fields.
+9. **`OrderItem`** — Historical line-item snapshots (`dishNameSnapshot`, `unitPriceInr`, `vegTypeSnapshot`, `jainFriendlySnapshot`, `allergensSnapshot`, `spiceLevelSnapshot`). Cascades only with `Order`, never with `Cart`.
+10. **`Conversation` & `Message`** — Persistent multi-turn chat owned by `User`, storing `activeConstraints` JSON and structured `toolCalls` metadata.
+11. **`EvalRun`** — Reproducible evaluation run summaries (`modelId`, `provider`, timestamps, counts, violations, avg tool calls/latency, estimated cost, results JSON).
+
+## 7. High-Value Confirmation Design (Target — Phase 2D/3)
+
+For orders strictly greater than ₹2,000, a client boolean (`high_value_confirmed: true`) is **never** accepted as sufficient proof by itself:
+1. `preview_order` creates an `OrderConfirmation` with `stage = HIGH_VALUE_CHALLENGE_ISSUED`, `requiresHighValueConfirm = true`, returns the initial `confirmation_id` AND a fresh server-issued second-step challenge token (stored hashed as `highValueChallengeHash`).
+2. Genie must present the high-value warning and wait for a **separate explicit user response** before advancing the confirmation.
+3. Completing the additional step verifies the fresh challenge bound to the original `userId`, `cartVersion`, `cartSnapshotHash`, and `totalInr`, transitions `stage` to `HIGH_VALUE_CONFIRMED` with `highValueConfirmedAt`, and only then allows `place_order` to atomically consume the confirmation inside a PostgreSQL transaction.
+
+## 8. Evaluation Integrity (Target — Phase 5)
+
+- All 40 sample intents from `dataset/intents.json` will be evaluated dynamically against the actual seeded catalog and real `/mcp` tool responses.
+- Never hardcode expected pass/fail outcomes by intent ID.
+- Note on verified dataset counts: Intent #8 (Mumbai) has **23** open chicken biryani dishes; Intent #13 (Bengaluru) has **36** eligible veg, tree-nut-free desserts ≤ ₹150. Intents whose requested dishes genuinely do not exist in the dataset (e.g., Paneer Biryani in Pune, soy-free Chinese anywhere) must result in honest refusals or safe alternatives — never fabricated items.
+
+## 9. Project Folder Structure
+
+```text
+twiggy-genie/
+├── dataset/                    # Official local dataset (gitignored)
+├── docs/                       # Development & database notes
+├── prisma/
+│   └── schema.prisma           # Prisma 7 PostgreSQL schema
+├── scripts/
+│   ├── validate-dataset.ts     # Standalone dataset integrity validator
+│   ├── seed-db.ts              # Idempotent batched upsert seeder
+│   └── verify-seed.ts          # Post-seed verification script
+├── src/
+│   ├── app/
+│   │   ├── api/health/route.ts    # Lightweight app health check (Phase 1B)
+│   │   ├── api/health/db/route.ts # Live Neon DB readiness check (Phase 1C)
+│   │   ├── globals.css
+│   │   ├── layout.tsx
+│   │   └── page.tsx            # Phase 1B development landing page
+│   ├── components/
+│   │   ├── ui/                 # shadcn/ui foundation
+│   │   └── fade-in.tsx
+│   ├── lib/
+│   │   ├── agent/              # Planned Phase 4
+│   │   ├── auth/               # Planned Phase 2
+│   │   ├── commerce/           # Planned Phase 2
+│   │   ├── config/             # Centralized constants
+│   │   ├── db/                 # Prisma 7 + Neon lazy singleton client
+│   │   ├── env/                # Zod env validation + .env.local loader
+│   │   ├── geo/                # Planned Phase 2
+│   │   ├── guardrails/         # Planned Phase 3
+│   │   ├── mcp/                # Planned Phase 3
+│   │   ├── utils.ts            # Tailwind class merge helper
+│   │   └── validation/         # Shared dataset Zod schemas & validator
+│   └── types/                  # Shared domain types
+├── tests/
+│   ├── integration/            # Live Neon PostgreSQL integration tests (Phase 1C)
+│   └── unit/                   # Vitest unit tests
+├── neon.ts                     # Neon CLI declarative config (Postgres only; auth: false)
+├── prisma/migrations/          # Reproducible SQL migrations (tracked in Git)
+├── prisma.config.ts            # Prisma 7 CLI & env config
+├── vitest.config.ts
+└── .env.example
+```
