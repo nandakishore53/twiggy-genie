@@ -561,10 +561,13 @@ export async function handleGenieChatTurn(params: {
       }
 
       // Standalone new safety restriction statement (e.g., "Actually I am allergic to peanuts").
-      if (
-        hasNewSafetyRestriction(trimmedMsg) &&
-        !/\b(find|search|show|order|want|craving|dikhao|chahiye)\b/i.test(trimmedMsg)
-      ) {
+      // Do NOT intercept noun-phrase food searches such as "a vegetarian dinner without dairy under 350"
+      // or "jain food, gluten free" — those must fall through to planning and /mcp search.
+      const looksLikeFoodRequest =
+        /\b(find|search|show|order|want|craving|dikhao|chahiye|get|browse|suggest|recommend|dinner|lunch|breakfast|brunch|meal|food|dish|dishes|biryani|dosa|curry|dessert|desserts|sweet|sweets|snack|snacks|under|below|less\s+than)\b/i.test(
+          trimmedMsg,
+        );
+      if (hasNewSafetyRestriction(trimmedMsg) && !looksLikeFoodRequest) {
         const textAllergens = extractExplicitAllergensFromText(trimmedMsg);
         const textDiet = extractExplicitDietFromText(trimmedMsg);
         convConstraints = mergeConversationConstraints(convConstraints, {

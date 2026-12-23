@@ -1,4 +1,4 @@
-# Development Guide — Twiggy Genie (Phase 4B)
+# Development Guide — Twiggy Genie (Phase 5A)
 
 ## 1. Environment Variables & Neon Setup
 
@@ -138,6 +138,12 @@ Set `TEST_DATABASE_URL` in `.env.local` pointing to a **dedicated non-production
 - `MCP_INTERNAL_BASE_URL` (optional): explicit trusted base URL for server-side `GenieMcpClient` requests to `/mcp`.
 - `VERCEL_AUTOMATION_BYPASS_SECRET` (optional): sent as `x-vercel-protection-bypass` header for protected Vercel preview deployments.
 - `AGENT_TEST_MCP_URL` (test-only): enables live TCP `/mcp` runs in `tests/integration/agent-mcp.test.ts` and `tests/integration/agent-approval.test.ts`.
+
+### Phase 5A Evaluation Harness
+
+- See [docs/EVALUATIONS.md](./EVALUATIONS.md) for `npm run eval:validate`, `npm run eval:smoke`, `npm run eval:required`, `npm run eval`, `--resume`, and exact recorded 40-intent metrics.
+- Generated evaluation artifacts are written to `/evals/results/<run-id>/` (gitignored).
+- Note on SSE streaming accuracy: `POST /api/chat/stream` emits real-time tool/card/cart/approval/order events; `assistant_text_delta` currently chunks the finalized safe assistant response rather than native Gemini token streaming.
 
 ### Order Checkout & Lifecycle Notes
 

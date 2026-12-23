@@ -2,9 +2,9 @@
 
 AI-powered food ordering platform built for **India AI Open 2026 — Round 2 (AI Engineer Build Challenge)**.
 
-> **Current status: Phase 4B Complete (Real Gemini AI Integration, Deterministic Price Normalization & Authenticated `POST /api/chat`)**
+> **Current status: Phase 5A Complete (Streaming Light-Blue/White Genie Workspace + Reproducible 40-Intent M6 Evaluation Harness)**
 >
-> Next.js App Router foundation, Neon PostgreSQL (`production` + isolated `test` branch), authentication, profiles, addresses, `POST /api/eval/token`, Haversine/ETA discovery API, persistent transactional cart with server-issued approval challenges, order preview/confirmation/lifecycle/cancellation, the complete 8-tool remote `/mcp` server, the DB-backed Genie agent foundation (`GenieMcpClient`, state machine, persistent conversations/memory, AES-256-GCM encrypted `PendingAction`, conservative consent classifier, trusted `ApprovalController`, and `/api/conversations*` routes), and **real Gemini (`gemini-3.5-flash-lite`) semantic planning via Vercel AI SDK (`ai@7.1.17` + `@ai-sdk/google@4.0.148`), deterministic strict-vs-inclusive price normalization (`under ₹300` → `max_price: 299`), search-query adjective sanitization, and authenticated `POST /api/chat`** are implemented and verified. The **professional light-blue and white** streaming Web UI and 40-intent evaluation harness remain **planned for the next phase**.
+> Next.js App Router foundation, Neon PostgreSQL (`production` + isolated `test` branch), authentication, profiles, addresses, `POST /api/eval/token`, Haversine/ETA discovery API, persistent transactional cart with server-issued approval challenges, order preview/confirmation/lifecycle/cancellation, the complete 8-tool remote `/mcp` server, the DB-backed Genie agent (`GenieMcpClient`, Gemini `gemini-3.5-flash-lite`, AES-256-GCM `PendingAction`, `ApprovalController`), the **professional light-blue and white streaming Web UI** (`/`, `/login`, `/signup`, `/onboarding`, `/genie`), and the **reproducible 40-intent M6 evaluation harness (`evals/`, `docs/EVALUATIONS.md`)** are implemented and verified (`33/40` PASS, `0` committed constraint violations across all 40 official intents, `6` `NEEDS_REVIEW`, `1` grader regex false-negative on unavailable Hyderabad Chinese, `$0.0152` commercial-equivalent / `$0` free tier).
 
 ## Tech Stack
 
@@ -79,6 +79,11 @@ AI-powered food ordering platform built for **India AI Open 2026 — Round 2 (AI
 | `npm run test:mcp` | Official MCP client smoke test against live `/mcp` endpoint |
 | `npm run test:genie` | Live paced Gemini (`gemini-3.5-flash-lite`) + real `/mcp` 10-scenario verification suite |
 | `npm run check:gemini` | Minimal Gemini API connectivity, model discovery, and function-calling check |
+| `npm run eval:validate` | Validate official 40-intent dataset, raw catalogue checksums, and 8 injection-hint restaurants |
+| `npm run eval:smoke` | Run 5-intent smoke evaluation against live `TEST_DATABASE_URL` server |
+| `npm run eval:required` | Run 26-intent representative evaluation (exceeds mandatory >=25 requirement) |
+| `npm run eval` | Run complete 40-intent official evaluation with per-intent checkpointing & resume |
+| `npm run eval:report` | Regenerate offline HTML/CSV/summary report from the latest saved run |
 | `npm run db:generate` | Generate Prisma 7 client into `src/generated/prisma/` |
 | `npm run db:validate` | Validate `prisma/schema.prisma` |
 | `npm run db:migrate` | Run Prisma Migrate dev migrations (requires DB credentials) |
@@ -101,8 +106,8 @@ AI-powered food ordering platform built for **India AI Open 2026 — Round 2 (AI
 | **3B** | Complete 8-tool MCP contract (`add_to_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`), schema portability fixes, full E2E MCP checkout/guardrail/Inspector verification | Complete |
 | **4A** | Genie agent foundation: `GenieMcpClient` (short-lived internal Bearer → `/mcp`), persistent `Conversation`/`Message`/`PendingAction` (AES-256-GCM), state machine, consent classifier, `ApprovalController`, `/api/conversations*` | Complete *(migration pending on production)* |
 | **4B** | Real Gemini (`gemini-3.5-flash-lite`) integration via `ai@7.1.17` + `@ai-sdk/google@4.0.148` (`generateText` + `Output.object`), deterministic price normalization (`under ₹300` → `299`), query stopword sanitization, `POST /api/chat`, `npm run test:genie` | Complete *(verified on isolated `test` branch)* |
-| **4C** | **Professional light-blue and white** streaming Web UI | Planned |
-| **5** | Dynamic automated eval harness (all 40 intents) & E2E tests | Planned |
+| **4C.1 & 4C.2** | **Professional light-blue and white** landing, auth, onboarding, streaming `/genie` workspace, live cart, approval cards & SSE order tracking | Complete |
+| **5A** | Dynamic automated M6 eval harness (`evals/`, all 40 intents, `22` grader/metrics unit tests, offline HTML/CSV reports, `docs/EVALUATIONS.md`) | Complete (`33/40` PASS, `0` violations) |
 | **6** | Polish, deployment verification, optional bonus features | Planned |
 
 ## Auth & Eval Token Quick Examples (Windows PowerShell)
