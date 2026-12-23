@@ -104,9 +104,32 @@ export function handleApiError(err: unknown): NextResponse {
     }
   }
 
+  // Emit a sanitized diagnostic line with correlation ID (never secrets/SQL/tokens)
+  // so unexpected 500s are traceable without leaking internals to clients.
+  const correlationId = `err-${Math.random().toString(36).slice(2, 10)}`;
+  const errName = err instanceof Error ? err.name : typeof err;
+  const errHint =
+    err instanceof Error
+      ? err.message
+          .replace(/postgresql:\/\/\S+/gi, "[REDACTED_DB_URL]")
+          .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")
+          .slice(0, 180)
+      : "non-error thrown";
+  console.error(
+    JSON.stringify({
+      level: "error",
+      code: "INTERNAL_ERROR",
+      correlationId,
+      errName,
+      errHint,
+    }),
+  );
+
   return jsonError(
     "INTERNAL_ERROR",
     "An unexpected error occurred while processing the request.",
     500,
+    undefined,
+    { correlation_id: correlationId },
   );
 }

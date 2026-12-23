@@ -139,10 +139,12 @@ Set `TEST_DATABASE_URL` in `.env.local` pointing to a **dedicated non-production
 - `VERCEL_AUTOMATION_BYPASS_SECRET` (optional): sent as `x-vercel-protection-bypass` header for protected Vercel preview deployments.
 - `AGENT_TEST_MCP_URL` (test-only): enables live TCP `/mcp` runs in `tests/integration/agent-mcp.test.ts` and `tests/integration/agent-approval.test.ts`.
 
-### Phase 5A Evaluation Harness
+### Phase 5A–5C.1 Evaluation Harness & Voice Architecture
 
-- See [docs/EVALUATIONS.md](./EVALUATIONS.md) for `npm run eval:validate`, `npm run eval:smoke`, `npm run eval:required`, `npm run eval`, `--resume`, and exact recorded 40-intent metrics.
+- See [docs/EVALUATIONS.md](./EVALUATIONS.md) for `npm run eval:validate`, `npm run eval:smoke`, `npm run eval:required`, `npm run eval:adversarial`, `npm run eval:conversations`, `npm run eval`, `--resume`, and exact recorded metrics.
 - Generated evaluation artifacts are written to `/evals/results/<run-id>/` (gitignored).
+- **Voice input/output (zero paid APIs):** Uses browser-native `SpeechRecognition` / `webkitSpeechRecognition` (`en-IN`, `hi-IN`) and `window.speechSynthesis` (auto-read disabled by default). Raw audio is never stored in PostgreSQL, `localStorage`, or logs. Browser recognition may use the browser vendor's speech service. Recognized transcripts are inserted into the editable composer and **never** auto-submitted.
+- **Manual Windows Chrome voice check:** Start `npm run dev`, open `http://localhost:3000/genie` in Chrome, click **Mic** (accept permission), speak `"300 ke andar vegetarian khana"`, verify the transcript appears in the composer without sending, edit if needed, press Enter, then click **Listen** on Genie's finalized reply to verify safe spoken playback.
 - Note on SSE streaming accuracy: `POST /api/chat/stream` emits real-time tool/card/cart/approval/order events; `assistant_text_delta` currently chunks the finalized safe assistant response rather than native Gemini token streaming.
 
 ### Order Checkout & Lifecycle Notes

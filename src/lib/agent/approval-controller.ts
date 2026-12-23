@@ -1,5 +1,5 @@
 import type { AuthenticatedUser } from "@/lib/auth/types";
-import { classifyConsent } from "@/lib/agent/consent";
+import { classifyConsentForAction } from "@/lib/agent/consent";
 import type {
   AgentStreamEvent,
   AgentTurnResult,
@@ -131,15 +131,35 @@ export async function handlePendingActionTurn(params: {
     }
   }
 
-  // 3. Conservative deterministic consent classification.
-  const decision = classifyConsent(userMessageText);
+  // 3. Context-scoped deterministic consent classification.
+  const decision = classifyConsentForAction(
+    userMessageText,
+    pendingAction.actionType,
+  );
 
   if (decision === "DECLINE") {
-    await finalizePendingAction({
-      id: pendingAction.id,
-      status: "DECLINED",
-      now,
+    const db = getDb();
+    await db.$transaction(async (tx) => {
+      await tx.pendingAction.updateMany({
+        where: {
+          id: pendingAction.id,
+          userId: user.id,
+          conversationId,
+          status: "PENDING",
+        },
+        data: { status: "DECLINED", invalidatedAt: now },
+      });
+      // Always revoke associated server-side OrderConfirmation rows when declining
+      // a checkout preview or high-value confirmation so the confirmation ID cannot
+      // be reused and a later standalone "yes" cannot place the declined order.
+      if (
+        pendingAction.actionType === "ORDER_CONFIRMATION" ||
+        pendingAction.actionType === "HIGH_VALUE_CONFIRMATION"
+      ) {
+        await invalidatePendingConfirmationsForUser(tx, user.id, now);
+      }
     });
+
     const nextState =
       (pendingAction.cartVersion ?? 0) >= 1 ? "CART_ACTIVE" : "IDLE";
     await updateConversationStateAndMemory({
@@ -148,7 +168,10 @@ export async function handlePendingActionTurn(params: {
       nextState,
     });
     const msg =
-      "Understood — I did not proceed. Your existing cart has been preserved.";
+      pendingAction.actionType === "ORDER_CONFIRMATION" ||
+      pendingAction.actionType === "HIGH_VALUE_CONFIRMATION"
+        ? "Got it — I cancelled that order preview. No order was placed, and your existing cart is still saved."
+        : "Understood — I did not proceed with that change. Your existing cart has been preserved.";
     await appendAssistantMessage(conversationId, msg, trace);
     events.push({ type: "assistant_message", content: msg });
     return {

@@ -10,6 +10,8 @@ import {
   Menu,
   PanelLeftOpen,
   ShoppingBag,
+  Volume2,
+  VolumeX,
   Wallet,
 } from "lucide-react";
 import { BrandMark } from "@/components/brand/brand-logo";
@@ -35,6 +37,12 @@ import {
 } from "@/hooks/use-conversations";
 import { useGenieChat } from "@/hooks/use-genie-chat";
 import { useLiveCart } from "@/hooks/use-live-cart";
+import {
+  useSpeechRecognition,
+  type SpeechLang,
+} from "@/hooks/use-speech-recognition";
+import { useSpeechSynthesis } from "@/hooks/use-speech-synthesis";
+import { buildSpokenSummary } from "@/lib/voice/spoken-summary";
 import type { UserDietValue } from "@/lib/config/constants";
 import type { RecommendationCardDTO } from "@/lib/agent/llm/response-generator";
 import { cn } from "@/lib/utils";
@@ -70,6 +78,8 @@ export function GenieWorkspace({
   const [loggingOut, setLoggingOut] = React.useState(false);
   const [copiedId, setCopiedId] = React.useState<string | null>(null);
   const [showScrollBtn, setShowScrollBtn] = React.useState(false);
+  const [speechLang, setSpeechLang] = React.useState<SpeechLang>("en-IN");
+  const lastAutoSpokenIdRef = React.useRef<string | null>(null);
 
   const composerRef = React.useRef<HTMLTextAreaElement | null>(null);
   const scrollContainerRef = React.useRef<HTMLDivElement | null>(null);
@@ -95,6 +105,38 @@ export function GenieWorkspace({
   const currentDraft = drafts[draftKey] ?? "";
   const setCurrentDraft = (val: string) =>
     setDrafts((prev) => ({ ...prev, [draftKey]: val }));
+
+  const tts = useSpeechSynthesis(speechLang);
+  const stt = useSpeechRecognition({
+    language: speechLang,
+    onBeforeStart: tts.stop, // Mutual exclusion: never record our own playback
+    onFinalTranscript: (transcript) => {
+      // Append recognized text safely without discarding typed text or auto-sending.
+      setDrafts((prev) => {
+        const cur = prev[draftKey] ?? "";
+        const next = cur.trim().length > 0 ? `${cur.trimEnd()} ${transcript}` : transcript;
+        return { ...prev, [draftKey]: next.slice(0, 2000) };
+      });
+      composerRef.current?.focus();
+    },
+  });
+
+  // Opt-in auto read-aloud: ONLY speaks finalized assistant messages (never SSE chunks).
+  React.useEffect(() => {
+    if (!tts.autoRead || chat.sending || stt.listening) return;
+    const last = chat.messages[chat.messages.length - 1];
+    if (
+      !last ||
+      last.role !== "ASSISTANT" ||
+      last.streaming ||
+      lastAutoSpokenIdRef.current === last.id
+    ) {
+      return;
+    }
+    lastAutoSpokenIdRef.current = last.id;
+    const summary = buildSpokenSummary(last.content, last.structured);
+    if (summary) tts.speak(last.id, summary);
+  }, [chat.messages, chat.sending, stt.listening, tts]);
 
   const scrollToBottom = React.useCallback((smooth = true) => {
     const el = scrollContainerRef.current;
@@ -143,18 +185,22 @@ export function GenieWorkspace({
   );
 
   const handleNewChat = React.useCallback(() => {
+    stt.cancel();
+    tts.stop();
     setActiveConversationId(null);
     chat.resetMessages();
     setTimeout(() => composerRef.current?.focus(), 60);
-  }, [chat]);
+  }, [chat, stt, tts]);
 
   const handleSelectConversation = React.useCallback(
     async (id: string) => {
+      stt.cancel();
+      tts.stop();
       setActiveConversationId(id);
       nearBottomRef.current = true;
       await chat.loadConversation(id);
     },
-    [chat],
+    [chat, stt, tts],
   );
 
   const handleDeleteConversation = React.useCallback(
@@ -260,6 +306,8 @@ export function GenieWorkspace({
 
   const handleLogout = React.useCallback(async () => {
     if (loggingOut) return;
+    stt.cancel();
+    tts.stop();
     setLoggingOut(true);
     try {
       const res = await fetch("/api/auth/logout", { method: "POST" });
@@ -267,7 +315,7 @@ export function GenieWorkspace({
     } finally {
       window.location.replace("/login");
     }
-  }, [loggingOut]);
+  }, [loggingOut, stt, tts]);
 
   function copyText(id: string, text: string) {
     navigator.clipboard?.writeText(text).catch(() => {});
@@ -359,6 +407,35 @@ export function GenieWorkspace({
                   <Wallet className="h-3 w-3 text-[#2563EB]" />₹
                   {user.defaultBudgetInr.toLocaleString("en-IN")}
                 </span>
+              ) : null}
+              {tts.supported ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !tts.autoRead;
+                    if (!next) tts.stop();
+                    tts.setAutoRead(next);
+                  }}
+                  aria-pressed={tts.autoRead}
+                  title={
+                    tts.autoRead
+                      ? "Auto read-aloud is ON (click to turn off)"
+                      : "Enable auto read-aloud for replies"
+                  }
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11.5px] font-semibold transition-colors cursor-pointer",
+                    tts.autoRead
+                      ? "border-[#93C5FD] bg-[#EFF6FF] text-[#1D4ED8]"
+                      : "border-[#E2E8F0] bg-white text-[#64748B] hover:bg-[#F8FBFF]",
+                  )}
+                >
+                  {tts.autoRead ? (
+                    <Volume2 className="h-3.5 w-3.5" />
+                  ) : (
+                    <VolumeX className="h-3.5 w-3.5" />
+                  )}
+                  <span className="hidden xl:inline">Auto-read</span>
+                </button>
               ) : null}
             </div>
           </div>
@@ -521,7 +598,7 @@ export function GenieWorkspace({
                       </div>
 
                       {!isLastStreaming && msg.content ? (
-                        <div className="mt-1 flex items-center gap-2 pl-1">
+                        <div className="mt-1 flex items-center gap-3 pl-1">
                           <button
                             type="button"
                             onClick={() => copyText(msg.id, msg.content)}
@@ -539,6 +616,45 @@ export function GenieWorkspace({
                               </>
                             )}
                           </button>
+                          {tts.supported ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (tts.speakingId === msg.id) {
+                                  tts.stop();
+                                } else {
+                                  stt.cancel();
+                                  tts.speak(
+                                    msg.id,
+                                    buildSpokenSummary(msg.content, msg.structured),
+                                  );
+                                }
+                              }}
+                              aria-label={
+                                tts.speakingId === msg.id
+                                  ? "Stop reading aloud"
+                                  : "Read response aloud"
+                              }
+                              className={cn(
+                                "inline-flex items-center gap-1 text-[11.5px] font-medium cursor-pointer",
+                                tts.speakingId === msg.id
+                                  ? "text-[#2563EB]"
+                                  : "text-[#64748B] hover:text-[#2563EB]",
+                              )}
+                            >
+                              {tts.speakingId === msg.id ? (
+                                <>
+                                  <VolumeX className="h-3.5 w-3.5" />
+                                  Stop
+                                </>
+                              ) : (
+                                <>
+                                  <Volume2 className="h-3.5 w-3.5" />
+                                  Listen
+                                </>
+                              )}
+                            </button>
+                          ) : null}
                         </div>
                       ) : null}
                     </div>
@@ -569,9 +685,24 @@ export function GenieWorkspace({
           ref={composerRef}
           value={currentDraft}
           onChange={setCurrentDraft}
-          onSubmit={() => void handleSendText(currentDraft)}
+          onSubmit={() => {
+            stt.cancel();
+            void handleSendText(currentDraft);
+          }}
           onStop={chat.stopGeneration}
           sending={chat.sending}
+          voice={{
+            supported: stt.supported,
+            listening: stt.listening,
+            language: speechLang,
+            interimTranscript: stt.interimTranscript,
+            error: stt.error,
+            onLanguageChange: setSpeechLang,
+            onStart: stt.start,
+            onStop: stt.stop,
+            onCancel: stt.cancel,
+            onDismissError: stt.clearError,
+          }}
         />
       </div>
 

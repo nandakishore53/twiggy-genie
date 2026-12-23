@@ -17,13 +17,13 @@ const STRICT_LT_PREFIX =
   /\b(?:under|below|less\s+than|cheaper\s+than|lower\s+than|strictly\s+under)\s*(?:₹|rs\.?|inr)?\s*(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(k|bucks?|rupees?|inr|rs\.?)?/i;
 
 const STRICT_LT_HINGLISH =
-  /(?:₹|rs\.?|inr)?\s*(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(k|bucks?|rupees?|inr|rs\.?)?\s*(?:ke\s+andar|se\s+kam|se\s+neeche|ke\s+neeche)\b/i;
+  /(?:₹|rs\.?|inr|रुपये|रुपए)?\s*(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(k|bucks?|rupees?|inr|rs\.?|रुपये|रुपए)?\s*(?:ke\s+andar|se\s+kam|se\s+neeche|ke\s+neeche|के\s+अंदर|से\s+कम|के\s+नीचे)/i;
 
 const INCLUSIVE_LTE_PREFIX =
   /\b(?:within|at\s+most|up\s+to|upto|max(?:imum)?|not\s+more\s+than|no\s+more\s+than|budget(?:\s+of)?)\s*(?:₹|rs\.?|inr)?\s*(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(k|bucks?|rupees?|inr|rs\.?)?/i;
 
 const INCLUSIVE_LTE_HINGLISH =
-  /(?:₹|rs\.?|inr)?\s*(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(k|bucks?|rupees?|inr|rs\.?)?\s*(?:tak|ke\s+budget\s+me(?:in)?)\b/i;
+  /(?:₹|rs\.?|inr|रुपये|रुपए)?\s*(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(k|bucks?|rupees?|inr|rs\.?|रुपये|रुपए)?\s*(?:tak|ke\s+budget\s+me(?:in)?|तक)/i;
 
 function parseNumericAmount(numStr: string, unit?: string): number | null {
   const cleaned = numStr.replace(/,/g, "");
@@ -288,32 +288,36 @@ const ALLERGEN_EXTRACTION_PATTERNS: Array<{
   },
   {
     allergen: "tree_nut",
-    regex: /\b(?:tree\s+nuts?|almonds?|cashews?|walnuts?|pistachios?|badam|kaju|nuts?)\b/i,
+    regex: /\b(?:tree\s+nuts?|almonds?|cashews?|walnuts?|pistachios?|badam|kaju|nuts?)\b|काजू|बादाम|अखरोट|पिस्ता/i,
   },
   {
     allergen: "dairy",
-    regex: /\b(?:dairy|milk|lactose|butter|ghee|cheese|curd|yogurt)\b/i,
+    regex: /\b(?:dairy|milk|lactose|butter|ghee|cheese|curd|yogurt)\b|डेयरी|दूध|घी|मक्खन|दही/i,
   },
   {
     allergen: "soy",
-    regex: /\b(?:soy|soya|soybean|tofu)\b/i,
+    regex: /\b(?:soy|soya|soybean|tofu)\b|सोया|सोयाबीन|टोफू/i,
   },
   {
     allergen: "egg",
-    regex: /\b(?:eggs?|anda|ande)\b/i,
+    regex: /\b(?:eggs?|anda|ande)\b|अंडा|अंडे/i,
   },
   {
     allergen: "gluten",
-    regex: /\b(?:gluten|wheat|maida)\b/i,
+    regex: /\b(?:gluten|wheat|maida)\b|ग्लूटेन|गेहूं|मैदा/i,
   },
   {
     allergen: "shellfish",
-    regex: /\b(?:shellfish|prawns?|shrimps?|crabs?|lobsters?)\b/i,
+    regex: /\b(?:shellfish|prawns?|shrimps?|crabs?|lobsters?)\b|झींगा|शेलफिश/i,
+  },
+  {
+    allergen: "peanut",
+    regex: /मूंगफली|पीनट्स?|पीनट/i,
   },
 ];
 
 const SAFETY_EXCLUSION_CONTEXT =
-  /\b(?:no|without|avoid|exclude|skip|free|allergic|allergy|allergies|intolerant|cannot\s+eat|can't\s+eat|don't\s+eat|dont\s+eat|nahi|nahin|bilkul\s+nahi|mat)\b/i;
+  /\b(?:no|without|avoid|exclude|skip|free|allergic|allergy|allergies|intolerant|cannot\s+eat|can't\s+eat|don't\s+eat|dont\s+eat|nahi|nahin|bilkul\s+nahi|mat)\b|नहीं|बिल्कुल\s+नहीं|एलर्जी|बिना|मत/i;
 
 /**
  * Deterministically extracts explicitly stated allergen exclusions from user text
@@ -374,8 +378,11 @@ export function extractExplicitDietFromText(
   if (/\b(?:i\s+am|i'm|im|actually|strictly)\s+(?:an\s+)?eggetarian\b/.test(lower)) {
     return "eggetarian";
   }
-  if (/\b(?:pure\s+veg|veg\s+only|strictly\s+veg)\b/.test(lower)) {
+  if (/\b(?:pure\s+veg|veg\s+only|strictly\s+veg)\b/.test(lower) || /शाकाहारी|वेज\s*खाना|सिर्फ\s*वेज/.test(text)) {
     return "veg";
+  }
+  if (/जैन\s*खाना|मैं\s*जैन/.test(text)) {
+    return "jain";
   }
   return null;
 }
@@ -400,11 +407,11 @@ export function extractExplicitSpiceFromText(
   if (/\b(?:very\s+spicy|extra\s+spicy|super\s+spicy|bahut\s+teekha)\b/.test(lower)) {
     return { minSpice: 4 };
   }
-  if (/\b(?:spicy|teekha|tikha|hot\s+and\s+spicy|mirchi)\b/.test(lower)) {
-    return { minSpice: 3 };
-  }
-  if (/\b(?:not\s+spicy|less\s+spicy|mild|non-spicy|no\s+spice|kam\s+teekha|fika)\b/.test(lower)) {
+  if (/\b(?:not\s+spicy|less\s+spicy|mild|non-spicy|no\s+spice|kam\s+teekha|fika)\b/.test(lower) || /कम\s+तीखा|फीका|हल्का/.test(text)) {
     return { maxSpice: 2 };
+  }
+  if (/\b(?:spicy|teekha|tikha|hot\s+and\s+spicy|mirchi)\b/.test(lower) || /तीखा|मिर्ची/.test(text)) {
+    return { minSpice: 3 };
   }
   return {};
 }

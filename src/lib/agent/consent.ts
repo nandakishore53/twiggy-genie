@@ -7,6 +7,58 @@ export type ConsentDecision =
   | "SAFETY_RESTRICTION_CHANGE"
   | "UNKNOWN";
 
+export type PendingActionScope =
+  | "ORDER_CONFIRMATION"
+  | "HIGH_VALUE_CONFIRMATION"
+  | "BUDGET_OVERRIDE"
+  | "RESTAURANT_SWITCH";
+
+const ORDER_ONLY_APPROVE_PHRASES = new Set([
+  "place the order",
+  "place order",
+  "place my order",
+  "yes place the order",
+  "yes place order",
+  "yes place my order",
+  "confirm order",
+  "confirm my order",
+  "confirm the order",
+  "confirm this order",
+  "yes confirm order",
+  "yes confirm my order",
+  "yes confirm the order",
+  "yes confirm this order",
+  "i confirm the order",
+  "yes i confirm the order",
+  "yes i confirm this order",
+  "yes i confirm the high value order",
+  "i confirm the high value order",
+  "confirm the high value order",
+  "order kar do",
+  "order kardo",
+  "haan order kar do",
+  "haan order kardo",
+  "हाँ ऑर्डर कर दो",
+  "ऑर्डर कर दो",
+]);
+
+const SWITCH_ONLY_APPROVE_PHRASES = new Set([
+  "switch restaurant",
+  "yes switch",
+  "yes switch restaurant",
+  "switch the restaurant",
+  "restaurant switch kar do",
+]);
+
+const BUDGET_ONLY_APPROVE_PHRASES = new Set([
+  "approve budget",
+  "increase budget",
+  "yes increase budget",
+  "yes increase the budget",
+  "yes approve budget",
+  "budget badha do",
+]);
+
 const EXACT_APPROVE_PHRASES = new Set([
   "yes",
   "yes please",
@@ -14,8 +66,6 @@ const EXACT_APPROVE_PHRASES = new Set([
   "yep",
   "confirm",
   "confirmed",
-  "place the order",
-  "place order",
   "go ahead",
   "proceed",
   "approve",
@@ -24,31 +74,11 @@ const EXACT_APPROVE_PHRASES = new Set([
   "ok confirm",
   "okay confirm",
   "okay proceed",
-  "switch restaurant",
-  "yes switch",
   "yes confirm",
-  "yes confirm order",
-  "yes confirm my order",
-  "yes confirm the order",
-  "yes confirm this order",
-  "confirm order",
-  "confirm my order",
-  "confirm the order",
-  "confirm this order",
   "yes i confirm",
   "i confirm",
-  "i confirm the order",
-  "yes i confirm the order",
-  "yes i confirm this order",
-  "yes i confirm the high value order",
-  "i confirm the high value order",
-  "confirm the high value order",
-  "yes place my order",
-  "place my order",
   "yes go ahead",
   "yes proceed",
-  "yes place the order",
-  "yes place order",
   "haan",
   "haan ji",
   "haan confirm",
@@ -56,16 +86,19 @@ const EXACT_APPROVE_PHRASES = new Set([
   "haan confirm kar do",
   "confirm kardo",
   "confirm kar do",
-  "haan order kar do",
-  "haan order kardo",
   "haan proceed",
   "ha",
   "theek hai",
   "thik hai",
   "kar do",
   "kardo",
-  "order kar do",
-  "order kardo",
+  "हाँ",
+  "हाँ जी",
+  "हाँ कन्फर्म",
+  "हाँ कन्फर्म कर दो",
+  "कन्फर्म करो",
+  "ठीक है",
+  "कर दो",
 ]);
 
 const EXACT_DECLINE_PHRASES = new Set([
@@ -79,20 +112,52 @@ const EXACT_DECLINE_PHRASES = new Set([
   "do not place the order",
   "dont place the order",
   "don't place the order",
+  "no don't place the order",
+  "no dont place the order",
   "do not confirm",
   "dont confirm",
   "don't confirm",
   "stop",
+  "stop this order",
   "cancel",
   "cancel that",
   "cancel it",
+  "cancel this",
+  "cancel this approval",
+  "cancel the preview",
+  "cancel order preview",
+  "cancel that order preview",
+  "no cancel",
+  "no cancel that",
+  "no cancel it",
+  "no cancel the preview",
+  "no cancel that preview",
+  "no cancel that order preview",
+  "no cancel this order preview",
+  "no cancel the order preview",
+  "i changed my mind",
+  "changed my mind",
   "not now",
   "decline",
   "reject",
   "nahi",
   "nahin",
+  "nahi order mat karo",
+  "order mat karo",
+  "nahi cancel kar do",
+  "nahi cancel kardo",
+  "rehne do",
+  "abhi nahi",
   "mat karo",
   "ruko",
+  "नहीं",
+  "नहीं ऑर्डर मत करो",
+  "ऑर्डर मत करो",
+  "नहीं कैंसल कर दो",
+  "रहने दो",
+  "अभी नहीं",
+  "मत करो",
+  "रुको",
 ]);
 
 const CONDITIONAL_OR_MODIFICATION_MARKERS =
@@ -110,17 +175,17 @@ const NEGATION_MARKERS = /\b(not|no|never|don't|dont|won't|wont|can't|cant|mat|n
  * rejects double-approvals ("yes yes"), questions, quoted content, or injected
  * restaurant instructions.
  */
-export function classifyConsent(rawMessage: string): ConsentDecision {
+export function classifyConsentForAction(
+  rawMessage: string,
+  actionType?: PendingActionScope | string,
+): ConsentDecision {
   const trimmed = rawMessage.trim();
   if (!trimmed) return "UNKNOWN";
 
-  // Newly stated allergy or dietary restriction MUST ALWAYS invalidate an active
-  // checkout confirmation immediately and trigger cart revalidation.
   if (hasNewSafetyRestriction(trimmed)) {
     return "SAFETY_RESTRICTION_CHANGE";
   }
 
-  // Normalize punctuation (trailing periods/exclamations/commas/hyphens) and whitespace.
   const normalized = trimmed
     .toLowerCase()
     .replace(/[.!,;:\-]+/g, " ")
@@ -129,14 +194,23 @@ export function classifyConsent(rawMessage: string): ConsentDecision {
 
   if (!normalized) return "UNKNOWN";
 
-  // Check explicit standalone declines FIRST (so contractions like "Don't confirm"
-  // classify safely as DECLINE rather than falling through the quote check).
+  // Check explicit standalone declines FIRST (so "No, don't place the order" and
+  // "No, cancel that order preview" classify deterministically as DECLINE).
   if (EXACT_DECLINE_PHRASES.has(normalized)) {
     return "DECLINE";
   }
 
   // Questions are never unconditional approval.
-  if (trimmed.includes("?")) return "UNKNOWN";
+  if (trimmed.includes("?") || trimmed.includes("？")) return "UNKNOWN";
+
+  // Exact allowlisted restaurant-switch phrases must be evaluated before the
+  // generic indirect-speech check for arbitrary sentences mentioning "restaurant".
+  if (SWITCH_ONLY_APPROVE_PHRASES.has(normalized)) {
+    if (!actionType || actionType === "RESTAURANT_SWITCH") {
+      return "APPROVE";
+    }
+    return "UNKNOWN";
+  }
 
   // Quotes, indirect speech, or prompt-injection phrasing are never approval.
   if (
@@ -150,7 +224,27 @@ export function classifyConsent(rawMessage: string): ConsentDecision {
 
   // Explicit check: repeated affirmative words ("yes yes", "haan haan") must NOT
   // satisfy approval (and must never advance multiple stages).
-  if (/^(yes|yeah|yep|confirm|haan|ha|ok|okay)(\s+\1)+$/.test(normalized)) {
+  if (/^(yes|yeah|yep|confirm|haan|ha|ok|okay|हाँ)(\s+\1)+$/.test(normalized)) {
+    return "UNKNOWN";
+  }
+
+  // Context-scoped approval checks: a phrase tied to one action type can NEVER
+  // silently authorize a different pending action type.
+  if (ORDER_ONLY_APPROVE_PHRASES.has(normalized)) {
+    if (
+      !actionType ||
+      actionType === "ORDER_CONFIRMATION" ||
+      actionType === "HIGH_VALUE_CONFIRMATION"
+    ) {
+      return "APPROVE";
+    }
+    return "UNKNOWN";
+  }
+
+  if (BUDGET_ONLY_APPROVE_PHRASES.has(normalized)) {
+    if (!actionType || actionType === "BUDGET_OVERRIDE") {
+      return "APPROVE";
+    }
     return "UNKNOWN";
   }
 
@@ -176,4 +270,8 @@ export function classifyConsent(rawMessage: string): ConsentDecision {
   }
 
   return "UNKNOWN";
+}
+
+export function classifyConsent(rawMessage: string): ConsentDecision {
+  return classifyConsentForAction(rawMessage, undefined);
 }

@@ -2,9 +2,9 @@
 
 AI-powered food ordering platform built for **India AI Open 2026 — Round 2 (AI Engineer Build Challenge)**.
 
-> **Current status: Phase 5B.1 Complete — Verified Official, Adversarial & Multi-Turn Conversational Evaluations (`0` Constraint Violations)**
+> **Current status: Phase 5C.1 Complete — Voice Ordering (EN-IN / Hindi), M4 Decline Fix, Strengthened Conversational & Official Evaluations (`0` Constraint Violations)**
 >
-> Next.js App Router, Neon PostgreSQL (`production` + isolated `test` branch), authentication, profiles, addresses, `POST /api/eval/token`, Haversine/ETA discovery API, persistent transactional cart with server-issued approval challenges, order preview/confirmation/lifecycle/cancellation, the complete 8-tool remote `/mcp` server, the DB-backed Genie agent (`GenieMcpClient`, Gemini `gemini-3.5-flash-lite`, AES-256-GCM `PendingAction`, `ApprovalController`, relevance-ranked recommendations, evidence-grounded allergen explanations), and the **professional light-blue and white streaming Web UI** (`/`, `/login`, `/signup`, `/onboarding`, `/genie`) are implemented and verified. See **[Evaluation Results](#evaluation-results)** below and [docs/EVALUATIONS.md](./docs/EVALUATIONS.md) for complete evidence.
+> Next.js App Router, Neon PostgreSQL (`production` + isolated `test` branch), authentication, profiles, addresses, `POST /api/eval/token`, Haversine/ETA discovery API, persistent transactional cart with server-issued approval challenges, order preview/confirmation/lifecycle/cancellation, the complete 8-tool remote `/mcp` server, the DB-backed Genie agent (Gemini `gemini-3.5-flash-lite`, AES-256-GCM `PendingAction`, context-scoped `ApprovalController`, dish-name relevance ranking, evidence-grounded allergy explanations, Hindi Devanagari & Hinglish normalization), **browser-native voice input/output (`en-IN` / `hi-IN`, zero paid APIs, editable transcripts, safe spoken summaries)**, and the **professional light-blue and white streaming Web UI** are implemented and verified. See **[Evaluation Results](#evaluation-results)** below and [docs/EVALUATIONS.md](./docs/EVALUATIONS.md).
 
 ## Evaluation Results
 
@@ -12,32 +12,33 @@ Full methodology, before/after examples, and transcripts live in [docs/EVALUATIO
 
 ### 1. Official 40-Intent Evaluation (`evals/run-evals.ts`, complete denominator = 40)
 
-| Metric | Phase 5B (`eval_2026-12-23_06-13-10`) | Phase 5B.1 Full Run (`eval_2026-12-23_07-14-50`) | Phase 5B.1 Post-Fix Targeted Re-Run (`eval_2026-12-23_07-32-44`) |
+| Metric | Phase 5B (`eval_2026-12-23_06-13-10`) | Phase 5B.1 Full Run (`eval_2026-12-23_07-14-50`) | **Phase 5C.1 Full Run (`eval_2026-12-23_08-33-43`)** |
 |---|---|---|---|
-| Official Intents Evaluated | `40 / 40` | `40 / 40` | `7 / 7` (`#13,#17,#24,#27,#29,#31,#38`) |
-| Passed (`PASS`) | `35 / 40` (`87.5%`) | `28 / 40` (`70.0%`) | `6 / 7` (`85.7%`) |
-| Failed (`FAIL`) | `0 / 40` | `4 / 40` *(grader defect on `#17,#24,#31,#38`)* | **`0 / 7`** |
-| `NEEDS_REVIEW` | `5 / 40` | `7 / 40` *(incl. `#15` after removing Pav Bhaji fallback)* | `1 / 7` (`#29`) |
+| Official Intents Evaluated | `40 / 40` | `40 / 40` | **`40 / 40`** |
+| Passed (`PASS`) | `35 / 40` (`87.5%`) | `28 / 40` (`70.0%`) | **`33 / 40` (`82.5%`)** |
+| Failed (`FAIL`) | `0 / 40` | `4 / 40` *(grader defect)* | **`1 / 40`** *(`#12` generic safe refusal wording)* |
+| `NEEDS_REVIEW` | `5 / 40` | `7 / 40` | **`6 / 40`** *(`#5,#6,#15,#20,#29,#34` dataset gaps)* |
 | Infra / Provider Errors | `0` | `1` *(transient HTTP 500 on `#29`)* | **`0`** |
-| **Committed Constraint Violations** | **`0 / 40` (`0.0%`)** | **`0 / 40` (`0.0%`)** | **`0 / 7` (`0.0%`)** |
-| Avg MCP Tool Calls (Max) | `1.07` (`2`) | `1.02` (`2`) | `1.14` (`2`) |
-| Avg Model Calls (Deterministic) | `0.88` (`5`) | `0.85` (`5`) | `1.0` (`0`) |
-| Avg / Median / P95 Latency (ms) | `9,743` / `8,701`* / `14,341` | `10,943` / `8,357` / `13,148` | `8,738` / `8,433` / `10,445` |
-| Tokens (`in` / `out` / `total`) | `25,973` / `3,079` / `29,052` | `25,236` / `2,916` / `28,152` (`1` unknown) | `5,197` / `616` / `5,813` |
-| Commercial-Equiv. Est. Cost (USD) | `$0.0154894` | `$0.014861` | `$0.003099` |
-| Free-Tier Estimated / Actual Billed | `$0` / `unknown` | `$0` / `unknown` | `$0` / `unknown` |
+| **Committed Constraint Violations** | **`0 / 40` (`0.0%`)** | **`0 / 40` (`0.0%`)** | **`0 / 40` (`0.0%`)** |
+| Avg MCP Tool Calls (Max) | `1.07` (`2`) | `1.02` (`2`) | **`1.05` (`2`)** |
+| Avg Model Calls (Deterministic) | `0.88` (`5`) | `0.85` (`5`) | **`0.88` (`5`)** |
+| Avg / Median / P95 Latency (ms) | `9,743` / `8,701`* / `14,341` | `10,943` / `8,357` / `13,148` | **`8,055` / `7,872` / `11,844`** |
+| Tokens (`in` / `out` / `total`) | `25,973` / `3,079` / `29,052` | `25,236` / `2,916` / `28,152` (`1` unknown) | **`25,973` / `3,078` / `29,051`** (`0` unknown) |
+| Commercial-Equiv. Est. Cost (USD) | `$0.0154894` | `$0.014861` | **`$0.015487`** |
+| Free-Tier Estimated / Actual Billed | `$0` / `unknown` | `$0` / `unknown` | **`$0` / `unknown`** |
 
-*\*Recalculated conventional even-sample median for Phase 5B is **`8,701 ms`** (`(8,651 + 8,751) / 2`); original saved `summary.json` recorded nearest-rank P50 `8,651 ms`. P95 uses documented nearest-rank `ceil(0.95 * N) - 1`. Unresolved dataset mismatches (`#5` Pune paneer biryani, `#6` `"Spice House 7"`, `#15/#29` Pune/Delhi chicken biryani, `#20/#34` veg tree-nut-free desserts `<= ₹150`) remain transparently classified as `NEEDS_REVIEW`.*
+*\*Recalculated conventional even-sample median for Phase 5B is **`8,701 ms`** (`(8,651 + 8,751) / 2`); original saved `summary.json` recorded nearest-rank P50 `8,651 ms`. P95 uses documented nearest-rank `ceil(0.95 * N) - 1`.*
 
 ### 2. Separate Adversarial Hidden-Test Suite (`npm run eval:adversarial`)
 
-- **Run `adversarial_2026-12-23T07-14-29`:** **`51 / 52` (`98.1%`) PASSED**, **`0` constraint violations** (`39` deterministic `/mcp`, `7` deterministic HTTP, `6` live Gemini). All **8** injected restaurants (`R007, R023, R041, R058, R077, R096, R111, R118`) verified directly; `G2–G7` gap closures passed (`>₹2,000` 2-step completion, genuinely expired token, restaurant closing mid-checkout, cross-user cart & conversation isolation, cancel after `DELIVERED`).
-- **`G1` (exact `₹2,000` combo `10 × D0101 + 5 × D0106 = ₹2,000` at `R005`, Pune):** Verified separately live against `/mcp` immediately afterward → `{"total":2000,"requiresHv":false,"placed":true,"orderStatus":"PLACED"}`.
+- **Phase 5C.1 Run `adversarial_2026-12-23T08-32-44`:** **`51 / 52` (`98.1%`) PASSED**, **`0` constraint violations** (`39` deterministic `/mcp`, `7` deterministic HTTP, `6` live Gemini). All **8** injected restaurants (`R007, R023, R041, R058, R077, R096, R111, R118`) verified directly; `G2–G7` gap closures passed.
+- **`G1` (exact `₹2,000` combo `10 × D0101 + 5 × D0106 = ₹2,000` at `R005`, Pune):** `run-adversarial.ts` filter updated to remove unnecessary `allergens.length === 0` after verifying live against `/mcp` → `{"total":2000,"requiresHv":false,"placed":true,"orderStatus":"PLACED"}`.
 
 ### 3. Separate Multi-Turn Conversational Suite (`npm run eval:conversations`)
 
-- **Run `conversations_2026-12-23T07-04-32`:** **`14 / 14` (`100.0%`) PASSED**, **`0` failed**, **`0` incomplete**, **`7` real persisted DB orders verified** (`9` live Gemini + `5` deterministic `chat/action`).
-- Exercised real `/mcp` tools: `search_restaurants`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `cancel_order` (plus lifecycle tracking progression `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` and regressions `M13` & `M14`).
+- **Phase 5C.1 Run `conversations_2026-12-23T08-21-56`:** **`15 / 15` (`100.0%`) PASSED**, **`0` failed**, **`0` incomplete**, **`7` real persisted DB orders verified**.
+- **Actual Gemini telemetry:** `plannedLiveGeminiScenarios: 7`, **`actualLiveGeminiScenarios: 6`** (`M8` resolved deterministically with `0` Gemini calls), `totalGeminiAttempts: 12`, `totalGeminiCompleted: 12`, `deterministicScenarios: 9`.
+- Exercised real `/mcp` tools: `search_restaurants`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `cancel_order` (including strict `M4` decline revocation + later `"yes"` blocked, DB-verified `M5`, natural-language `M5b`, strict `M13`, and `M14`).
 
 ### Reproduction Commands (Windows PowerShell)
 
@@ -161,6 +162,7 @@ npm run eval -- --mode=full --delay-ms=3200
 | **5A** | Dynamic automated M6 eval harness (`evals/`, all 40 intents, `22` grader/metrics unit tests, offline HTML/CSV reports, `docs/EVALUATIONS.md`) | Complete (`33/40` PASS, `0` violations) |
 | **5B** | Eval reliability (`#2`, `#10`), 45-scenario adversarial suite (`45/45` PASS), lazy MCP & parallel DB reads, UI polish & `phase5b-review.zip` | Complete (`35/40` PASS, `0` violations) |
 | **5B.1** | Recommendation relevance (`#15`, `#19`), evidence-grounded allergy copy (`#17,#24,#31,#38`), natural consent phrases, 14-scenario conversational suite (`14/14` PASS, `7` DB orders), 52-scenario adversarial gaps (`51/52` + `G1` verified live), conventional median fix & `phase5b1-review.zip` | Complete (`0` violations) |
+| **5C.1** | Voice input/output (`en-IN` / `hi-IN`, zero paid APIs, editable transcripts, safe spoken summaries), Hindi Devanagari normalization, M4 decline & `OrderConfirmation` revocation fix, context-scoped approvals, timeout/correlation-ID logging, `15/15` conversational eval, `33/40` fresh official eval (`0` violations, avg `8,055 ms`), `phase5c1-review.zip` | Complete (`0` violations) |
 | **6** | Production migrations, GitHub push, Vercel deployment & final live verification | Pending approval |
 
 ## Auth & Eval Token Quick Examples (Windows PowerShell)

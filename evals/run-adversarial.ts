@@ -620,7 +620,7 @@ async function main() {
         let combo: { rest: RawCatalogueRestaurant; a: RawCatalogueDish; qa: number; b: RawCatalogueDish; qb: number } | null = null;
         for (const rest of allRests.values()) {
           if (!rest.is_open) continue;
-          const rd = allDishes.filter((d) => d.restaurant_id === rest.id && d.veg_type === "veg" && d.allergens.length === 0);
+          const rd = allDishes.filter((d) => d.restaurant_id === rest.id && d.veg_type === "veg");
           for (const a of rd) {
             for (const b of rd) {
               if (a.id === b.id) continue;
