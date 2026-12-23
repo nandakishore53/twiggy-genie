@@ -81,6 +81,9 @@ describe("Deterministic price normalization (regression for Gemini 'under 300' -
 
   it("strips non-literal filter adjectives while preserving real dish and restaurant names", () => {
     expect(sanitizeFreeTextSearchQuery("spicy")).toBeUndefined();
+    expect(sanitizeFreeTextSearchQuery("light")).toBeUndefined();
+    expect(sanitizeFreeTextSearchQuery("light jain lunch")).toBeUndefined();
+    expect(sanitizeFreeTextSearchQuery("healthy tasty dinner")).toBeUndefined();
     expect(sanitizeFreeTextSearchQuery("spicy vegetarian food")).toBeUndefined();
     expect(sanitizeFreeTextSearchQuery("kuch spicy dikhao")).toBeUndefined();
     expect(sanitizeFreeTextSearchQuery("spicy chicken biryani")).toBe(

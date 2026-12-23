@@ -270,12 +270,26 @@ export async function handleGenieChatTurn(params: {
   const memory = parseConversationMemory(conv.memory);
   let convConstraints = parseStoredConversationConstraints(conv.activeConstraints);
 
-  const persistedUser = await appendUserMessage(
-    params.user.id,
-    params.conversationId,
-    params.userMessage,
-    params.clientMessageId,
-  );
+  // Run independent DB operations in parallel after verifying conversation ownership:
+  // 1) persist the new user message,
+  // 2) fetch bounded recent history for planner context,
+  // 3) only load/decrypt active pending action if getConversationForUser found one.
+  const hasPendingHint = conv.pendingActions.length > 0;
+  const [persistedUser, prefetchedHistory, prefetchedPending] = await Promise.all([
+    appendUserMessage(
+      params.user.id,
+      params.conversationId,
+      params.userMessage,
+      params.clientMessageId,
+    ),
+    listConversationMessages(params.user.id, params.conversationId, {
+      page: 1,
+      limit: 12,
+    }),
+    hasPendingHint
+      ? getActivePendingAction(params.user.id, params.conversationId)
+      : Promise.resolve(null),
+  ]);
   const conversationLoadMs = Math.round(performance.now() - convLoadStart);
 
   if (persistedUser.duplicate) {
@@ -384,10 +398,7 @@ export async function handleGenieChatTurn(params: {
 
       // 1. Pending approval precedence — avoids wasted Gemini calls AND immediately
       // invalidates obsolete previews on conditional consent or new safety restrictions.
-      const activePending = await getActivePendingAction(
-        params.user.id,
-        params.conversationId,
-      );
+      const activePending = prefetchedPending;
       if (activePending) {
         const approvalResult = await handlePendingActionTurn({
           user: params.user,
@@ -726,13 +737,7 @@ export async function handleGenieChatTurn(params: {
         budgetScope = directPlanOverride.budgetScope;
         handledDeterministically = true;
       } else {
-        // 3. Fetch bounded recent history & call semantic planner (Gemini).
-        const recentHist = await listConversationMessages(
-          params.user.id,
-          params.conversationId,
-          { page: 1, limit: 12 },
-        );
-
+        // 3. Call semantic planner (Gemini) using history prefetched in parallel above.
         let planned: Awaited<ReturnType<SemanticPlanFn>>;
         try {
           planned = await planner({
@@ -741,7 +746,7 @@ export async function handleGenieChatTurn(params: {
             state: currentState,
             memory,
             activeConstraints: convConstraints,
-            recentMessages: recentHist.messages.slice(-8),
+            recentMessages: prefetchedHistory.messages.slice(-8),
           });
         } catch (err) {
           const classified = classifyModelError(err);

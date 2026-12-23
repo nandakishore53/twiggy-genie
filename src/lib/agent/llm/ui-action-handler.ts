@@ -686,7 +686,13 @@ export async function handleGenieUiAction(params: {
       }
 
       const cd = cancelExec.result.structuredContent;
-      const msg = `Order ${cd.order_number} has been cancelled. Simulated refund status: ${cd.simulated_refund_status}.`;
+      const refundLabel =
+        cd.simulated_refund_status === "SIMULATED_FULL_REFUND"
+          ? "A simulated full refund has been initiated."
+          : cd.simulated_refund_status
+            ? `Refund status: ${cd.simulated_refund_status.toLowerCase().replaceAll("_", " ")}.`
+            : "No charge was processed.";
+      const msg = `Order ${cd.order_number} has been cancelled. ${refundLabel}`;
       const structured: StructuredAssistantPayload = {
         type: "order_tracking",
         order_id: cd.order_id,

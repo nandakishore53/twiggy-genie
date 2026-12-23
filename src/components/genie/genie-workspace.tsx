@@ -454,6 +454,15 @@ export function GenieWorkspace({
                               ? "Please review your order summary below before confirming."
                               : "Your approval is needed before making this change."}
                           </p>
+                        ) : s?.type === "recommendations" && s.items.length > 0 ? (
+                          <>
+                            <p className="text-[14px] font-medium text-[#334155]">
+                              {s.items.length === 1
+                                ? "Here is an eligible option matching your restrictions. You can add it below or ask me to adjust."
+                                : `Here are ${s.items.length} eligible options matching your restrictions. Click Add to cart on any card or ask me to add one.`}
+                            </p>
+                            <p className="sr-only">{msg.content}</p>
+                          </>
                         ) : msg.content ? (
                           <p className="whitespace-pre-wrap break-words">
                             {msg.content}
@@ -516,7 +525,7 @@ export function GenieWorkspace({
                           <button
                             type="button"
                             onClick={() => copyText(msg.id, msg.content)}
-                            className="inline-flex items-center gap-1 text-[11px] font-medium text-[#94A3B8] hover:text-[#2563EB] cursor-pointer"
+                            className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#64748B] hover:text-[#2563EB] cursor-pointer"
                           >
                             {copiedId === msg.id ? (
                               <>

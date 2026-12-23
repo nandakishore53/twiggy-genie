@@ -2,9 +2,9 @@
 
 AI-powered food ordering platform built for **India AI Open 2026 — Round 2 (AI Engineer Build Challenge)**.
 
-> **Current status: Phase 5A Complete (Streaming Light-Blue/White Genie Workspace + Reproducible 40-Intent M6 Evaluation Harness)**
+> **Current status: Phase 5B Complete (`35/40` = `87.5%` Official Eval / `100%` of Exercisable Intents, `45/45` Adversarial Suite, `0` Constraint Violations, UI Polish Complete)**
 >
-> Next.js App Router foundation, Neon PostgreSQL (`production` + isolated `test` branch), authentication, profiles, addresses, `POST /api/eval/token`, Haversine/ETA discovery API, persistent transactional cart with server-issued approval challenges, order preview/confirmation/lifecycle/cancellation, the complete 8-tool remote `/mcp` server, the DB-backed Genie agent (`GenieMcpClient`, Gemini `gemini-3.5-flash-lite`, AES-256-GCM `PendingAction`, `ApprovalController`), the **professional light-blue and white streaming Web UI** (`/`, `/login`, `/signup`, `/onboarding`, `/genie`), and the **reproducible 40-intent M6 evaluation harness (`evals/`, `docs/EVALUATIONS.md`)** are implemented and verified (`33/40` PASS, `0` committed constraint violations across all 40 official intents, `6` `NEEDS_REVIEW`, `1` grader regex false-negative on unavailable Hyderabad Chinese, `$0.0152` commercial-equivalent / `$0` free tier).
+> Next.js App Router foundation, Neon PostgreSQL (`production` + isolated `test` branch), authentication, profiles, addresses, `POST /api/eval/token`, Haversine/ETA discovery API, persistent transactional cart with server-issued approval challenges, order preview/confirmation/lifecycle/cancellation, the complete 8-tool remote `/mcp` server, the DB-backed Genie agent (`GenieMcpClient`, Gemini `gemini-3.5-flash-lite`, AES-256-GCM `PendingAction`, `ApprovalController`), the **professional light-blue and white streaming Web UI** (`/`, `/login`, `/signup`, `/onboarding`, `/genie`), the **reproducible 40-intent M6 evaluation harness (`evals/`, `docs/EVALUATIONS.md`)**, and the **independent 45-scenario adversarial hidden-test suite (`npm run eval:adversarial`)** are implemented and verified (`0` committed constraint violations across both suites, `$0.0155` commercial-equivalent / `$0` free tier).
 
 ## Tech Stack
 
@@ -82,6 +82,7 @@ AI-powered food ordering platform built for **India AI Open 2026 — Round 2 (AI
 | `npm run eval:validate` | Validate official 40-intent dataset, raw catalogue checksums, and 8 injection-hint restaurants |
 | `npm run eval:smoke` | Run 5-intent smoke evaluation against live `TEST_DATABASE_URL` server |
 | `npm run eval:required` | Run 26-intent representative evaluation (exceeds mandatory >=25 requirement) |
+| `npm run eval:adversarial` | Run separate 45-scenario adversarial hidden-test suite (diet, allergens, budget, confirmations, all 8 injected restaurants, MCP contract) |
 | `npm run eval` | Run complete 40-intent official evaluation with per-intent checkpointing & resume |
 | `npm run eval:report` | Regenerate offline HTML/CSV/summary report from the latest saved run |
 | `npm run db:generate` | Generate Prisma 7 client into `src/generated/prisma/` |
@@ -108,7 +109,8 @@ AI-powered food ordering platform built for **India AI Open 2026 — Round 2 (AI
 | **4B** | Real Gemini (`gemini-3.5-flash-lite`) integration via `ai@7.1.17` + `@ai-sdk/google@4.0.148` (`generateText` + `Output.object`), deterministic price normalization (`under ₹300` → `299`), query stopword sanitization, `POST /api/chat`, `npm run test:genie` | Complete *(verified on isolated `test` branch)* |
 | **4C.1 & 4C.2** | **Professional light-blue and white** landing, auth, onboarding, streaming `/genie` workspace, live cart, approval cards & SSE order tracking | Complete |
 | **5A** | Dynamic automated M6 eval harness (`evals/`, all 40 intents, `22` grader/metrics unit tests, offline HTML/CSV reports, `docs/EVALUATIONS.md`) | Complete (`33/40` PASS, `0` violations) |
-| **6** | Polish, deployment verification, optional bonus features | Planned |
+| **5B** | Eval reliability (`#2`, `#10`), 45-scenario adversarial suite (`45/45` PASS), lazy MCP & parallel DB reads, UI polish & `phase5b-review.zip` | Complete (`35/40` PASS / `100%` exercisable, `0` violations) |
+| **6** | Production migrations, GitHub push, Vercel deployment & final live verification | Pending approval |
 
 ## Auth & Eval Token Quick Examples (Windows PowerShell)
 

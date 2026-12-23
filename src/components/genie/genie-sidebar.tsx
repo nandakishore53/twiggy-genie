@@ -134,8 +134,8 @@ export function GenieSidebar({
           </div>
         ) : groups.length === 0 ? (
           <div className="mt-6 rounded-[14px] bg-[#F8FBFF] px-3 py-5 text-center">
-            <MessageSquare className="mx-auto h-5 w-5 text-[#94A3B8]" />
-            <p className="mt-2 text-xs font-medium text-[#64748B]">
+            <MessageSquare className="mx-auto h-5 w-5 text-[#64748B]" />
+            <p className="mt-2 text-xs font-medium text-[#475569]">
               No conversations yet. Start a chat to order with Genie.
             </p>
           </div>
@@ -143,7 +143,7 @@ export function GenieSidebar({
           <div className="space-y-4">
             {groups.map((group) => (
               <div key={group.label}>
-                <p className="mb-1.5 px-2 text-[11px] font-bold uppercase tracking-[0.06em] text-[#94A3B8]">
+                <p className="mb-1.5 px-2 text-[11px] font-bold uppercase tracking-[0.06em] text-[#64748B]">
                   {group.label}
                 </p>
                 <ul className="space-y-0.5">
@@ -348,7 +348,7 @@ export function MobileSidebarDrawer({
             animate={{ x: 0 }}
             exit={{ x: "-100%" }}
             transition={{ duration: 0.22, ease: "easeOut" }}
-            className="relative h-full w-[280px] max-w-[85vw] shadow-2xl"
+            className="relative h-dvh max-h-dvh w-[280px] max-w-[85vw] overflow-hidden shadow-2xl"
           >
             <GenieSidebar {...props} onCloseMobile={onClose} />
           </motion.div>

@@ -1,6 +1,6 @@
 # Twiggy Genie — Architecture Overview
 
-> **Scope note:** This document describes both the **implemented Phase 1B–5A architecture** and the approved deployment roadmap. Each section clearly marks what is already built vs. planned. *(See [docs/EVALUATIONS.md](./docs/EVALUATIONS.md) for the Phase 5A M6 evaluation harness and exact recorded 40-intent results.)*
+> **Scope note:** This document describes both the **implemented Phase 1B–5B architecture** and the approved deployment roadmap. Each section clearly marks what is already built vs. planned. *(See [docs/EVALUATIONS.md](./docs/EVALUATIONS.md) for the Phase 5B M6 official 40-intent results, 45-scenario adversarial hidden-test suite, and latency analysis.)*
 
 ## 1. Confirmed Architectural Principles
 

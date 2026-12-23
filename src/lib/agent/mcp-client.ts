@@ -109,7 +109,8 @@ export async function withGenieMcpClient<R>(
 ): Promise<R> {
   const mcp = new GenieMcpClient(user, options);
   try {
-    await mcp.connect();
+    // Connect lazily inside callTool() so 0-tool turns (e.g. clarifications,
+    // standalone consent messages) avoid unnecessary /mcp + auth DB round trips.
     return await fn(mcp);
   } finally {
     await mcp.close();

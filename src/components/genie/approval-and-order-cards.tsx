@@ -32,6 +32,27 @@ type TrackingPayload = Extract<
   { type: "order_tracking" }
 >;
 
+function useIsExpired(expiresAt?: string): boolean {
+  const [expired, setExpired] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!expiresAt) return;
+    const target = Date.parse(expiresAt);
+    if (!Number.isFinite(target)) return;
+
+    const remaining = target - Date.now();
+    if (remaining <= 0) {
+      const immediate = setTimeout(() => setExpired(true), 0);
+      return () => clearTimeout(immediate);
+    }
+
+    const timer = setTimeout(() => setExpired(true), remaining);
+    return () => clearTimeout(timer);
+  }, [expiresAt]);
+
+  return expired;
+}
+
 export function OrderPreviewCard({
   payload,
   activePendingId,
@@ -45,9 +66,11 @@ export function OrderPreviewCard({
   onApprove: (pendingActionId: string) => void;
   onDecline: (pendingActionId: string) => void;
 }) {
+  const isExpired = useIsExpired(payload.expires_at);
   const isActive =
     Boolean(payload.pending_action_id) &&
-    activePendingId === payload.pending_action_id;
+    activePendingId === payload.pending_action_id &&
+    !isExpired;
   const approving = busyKey === `approve-${payload.pending_action_id}`;
   const declining = busyKey === `decline-${payload.pending_action_id}`;
 
@@ -159,7 +182,9 @@ export function OrderPreviewCard({
 
         {!isActive ? (
           <p className="mt-2.5 text-[11.5px] font-medium text-[#64748B]">
-            This preview is no longer active.
+            {isExpired
+              ? "This preview has expired. Ask Genie to review your order again."
+              : "This preview is no longer active."}
           </p>
         ) : null}
       </div>
@@ -180,9 +205,11 @@ export function ApprovalCard({
   onApprove: (pendingActionId: string) => void;
   onDecline: (pendingActionId: string) => void;
 }) {
+  const isExpired = useIsExpired(payload.expires_at);
   const isActive =
     Boolean(payload.pending_action_id) &&
-    activePendingId === payload.pending_action_id;
+    activePendingId === payload.pending_action_id &&
+    !isExpired;
   const isHighValue = payload.action_type === "HIGH_VALUE_CONFIRMATION";
   const isSwitch = payload.action_type === "RESTAURANT_SWITCH";
   const isBudget = payload.action_type === "BUDGET_OVERRIDE";
@@ -273,7 +300,9 @@ export function ApprovalCard({
 
           {!isActive ? (
             <p className="mt-2.5 text-[11.5px] font-medium text-[#64748B]">
-              This approval request is no longer active.
+              {isExpired
+                ? "This approval request has expired and cannot be submitted."
+                : "This approval request is no longer active."}
             </p>
           ) : null}
         </div>
