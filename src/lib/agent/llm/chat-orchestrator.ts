@@ -55,8 +55,10 @@ import {
 import type { GeminiSemanticPlan } from "@/lib/agent/llm/planner-schema";
 import {
   formatGroundedRecommendationsMessage,
+  type RecommendationCardDTO,
   type StructuredAssistantPayload,
 } from "@/lib/agent/llm/response-generator";
+import type { GenieSseEvent } from "@/lib/agent/llm/stream-types";
 import {
   createEmptyUsage,
   type LlmUsageSnapshot,
@@ -256,6 +258,7 @@ export async function handleGenieChatTurn(params: {
   mcpEndpointUrl?: string;
   maxToolCalls?: number;
   semanticPlanner?: SemanticPlanFn;
+  onEvent?: (event: GenieSseEvent) => void;
 }): Promise<ChatTurnResponse> {
   const turnStart = performance.now();
   const maxToolCalls = params.maxToolCalls ?? DEFAULT_MAX_TOOL_CALLS;
@@ -347,9 +350,30 @@ export async function handleGenieChatTurn(params: {
           throw new Error(`Exceeded max MCP tool calls (${maxToolCalls}).`);
         }
         mcpCallsUsed += 1;
+        params.onEvent?.({
+          type: "tool_started",
+          tool,
+          summary: `Running ${tool}`,
+        });
         const exec = await executeMcpToolWithTrace<T>(mcpClient, tool, args);
         trace.push(exec.trace);
         events.push(...exec.events);
+        if (exec.trace.status === "failed") {
+          params.onEvent?.({
+            type: "tool_failed",
+            tool,
+            duration_ms: exec.trace.duration_ms,
+            code: "TOOL_ERROR",
+            summary: exec.trace.summary,
+          });
+        } else {
+          params.onEvent?.({
+            type: "tool_completed",
+            tool,
+            duration_ms: exec.trace.duration_ms,
+            summary: exec.trace.summary,
+          });
+        }
         usage = {
           ...usage,
           mcpCallCount: usage.mcpCallCount + 1,
@@ -453,18 +477,53 @@ export async function handleGenieChatTurn(params: {
           // with the old preview already invalidated in PostgreSQL!
           currentState = approvalResult.state;
         } else {
+          let approvalStructured: StructuredAssistantPayload;
+          const orderPlacedEvt = approvalResult.events.find(
+            (e) => e.type === "order_placed",
+          );
+          if (approvalResult.pendingAction) {
+            const prop = activePending.proposedOperation as Record<string, unknown>;
+            approvalStructured = {
+              type: "approval_required",
+              pending_action_id: approvalResult.pendingAction.id,
+              action_type: approvalResult.pendingAction.actionType,
+              summary: approvalResult.pendingAction.summary,
+              message: approvalResult.assistantMessage,
+              expires_at: approvalResult.pendingAction.expiresAt,
+              total_inr:
+                typeof prop.total_inr === "number" ? prop.total_inr : undefined,
+              threshold_inr: 2000,
+            };
+          } else if (orderPlacedEvt && orderPlacedEvt.type === "order_placed") {
+            approvalStructured = {
+              type: "order_confirmation",
+              order_id: orderPlacedEvt.order_id,
+              order_number: orderPlacedEvt.order_number,
+              total_inr: orderPlacedEvt.total_inr,
+              status: orderPlacedEvt.status,
+              can_cancel:
+                orderPlacedEvt.status === "PLACED" ||
+                orderPlacedEvt.status === "ACCEPTED",
+              placed_at: new Date().toISOString(),
+              message: approvalResult.assistantMessage,
+            };
+          } else {
+            approvalStructured = {
+              type: "text",
+              message: approvalResult.assistantMessage,
+            };
+          }
+          await appendAssistantMessage(
+            approvalResult.conversationId,
+            approvalResult.assistantMessage,
+            approvalResult.trace,
+            approvalStructured,
+          );
           return finish({
             conversationId: approvalResult.conversationId,
             state: approvalResult.state,
             assistantMessage: approvalResult.assistantMessage,
-            structured: approvalResult.pendingAction
-              ? {
-                  type: "approval_required",
-                  action_type: approvalResult.pendingAction.actionType,
-                  message: approvalResult.assistantMessage,
-                  expires_at: approvalResult.pendingAction.expiresAt,
-                }
-              : { type: "text", message: approvalResult.assistantMessage },
+            structured: approvalStructured,
             trace,
             events,
             pendingAction: approvalResult.pendingAction,
@@ -1064,23 +1123,37 @@ export async function handleGenieChatTurn(params: {
                   params.userMessage,
                 ),
             });
+            const budgetStructured: StructuredAssistantPayload = {
+              type: "approval_required",
+              pending_action_id: pending.id,
+              action_type: "BUDGET_OVERRIDE",
+              summary: pending.summary,
+              message: promptMsg,
+              expires_at: pending.expiresAt.toISOString(),
+              current_budget_inr: curBudget || undefined,
+              strict_under_budget_inr: strictUnderBudgetInr,
+              proposed_total_inr: Number(errPayload.proposed_total_inr ?? 0) || undefined,
+              exceeded_by_inr: Number(errPayload.exceeded_by_inr ?? 0) || undefined,
+              dish_name: ref.dishName,
+              quantity: Number(mutationArgs.quantity ?? 1),
+            };
             await updateConversationStateAndMemory({
               conversationId: params.conversationId,
               currentState,
               nextState: "AWAITING_BUDGET_APPROVAL",
               ...(constraintsChanged ? { activeConstraints: convConstraints } : {}),
             });
-            await appendAssistantMessage(params.conversationId, promptMsg, trace);
+            await appendAssistantMessage(
+              params.conversationId,
+              promptMsg,
+              trace,
+              budgetStructured,
+            );
             return finish({
               conversationId: params.conversationId,
               state: "AWAITING_BUDGET_APPROVAL",
               assistantMessage: promptMsg,
-              structured: {
-                type: "approval_required",
-                action_type: "BUDGET_OVERRIDE",
-                message: promptMsg,
-                expires_at: pending.expiresAt.toISOString(),
-              },
+              structured: budgetStructured,
               trace,
               events,
               pendingAction: {
@@ -1173,12 +1246,21 @@ export async function handleGenieChatTurn(params: {
         const prev = await callMcp<{
           confirmation_id: string;
           expires_at: string;
+          subtotal_inr: number;
+          delivery_fee_inr: number;
+          tax_inr: number;
           total_inr: number;
           estimated_eta_minutes: number;
           requires_high_value_confirmation: boolean;
           cart_version: number;
           restaurant: { name: string; city: string };
-          items: Array<{ dish_name: string; quantity: number; line_total_inr: number }>;
+          items: Array<{
+            dish_id?: string;
+            dish_name: string;
+            quantity: number;
+            unit_price_inr?: number;
+            line_total_inr: number;
+          }>;
           delivery_address: { label: string; city: string; approximate_location: boolean };
         }>("preview_order", {});
         if (prev.result.isError || !prev.result.structuredContent) {
@@ -1221,6 +1303,21 @@ export async function handleGenieChatTurn(params: {
           expiresAt: new Date(pd.expires_at),
         });
         const msg = formatOrderPreviewMessage(pd);
+        const previewStructured: StructuredAssistantPayload = {
+          type: "order_preview",
+          message: msg,
+          pending_action_id: pending.id,
+          expires_at: pending.expiresAt.toISOString(),
+          restaurant_name: pd.restaurant.name,
+          items: pd.items,
+          subtotal_inr: pd.subtotal_inr,
+          delivery_fee_inr: pd.delivery_fee_inr,
+          tax_inr: pd.tax_inr,
+          total_inr: pd.total_inr,
+          estimated_eta_minutes: pd.estimated_eta_minutes,
+          delivery_address: pd.delivery_address,
+          requires_high_value_confirmation: pd.requires_high_value_confirmation,
+        };
         await updateConversationStateAndMemory({
           conversationId: params.conversationId,
           currentState,
@@ -1228,18 +1325,17 @@ export async function handleGenieChatTurn(params: {
           memory: { ...memory, lastCartVersion: pd.cart_version },
           ...(constraintsChanged ? { activeConstraints: convConstraints } : {}),
         });
-        await appendAssistantMessage(params.conversationId, msg, trace);
+        await appendAssistantMessage(
+          params.conversationId,
+          msg,
+          trace,
+          previewStructured,
+        );
         return finish({
           conversationId: params.conversationId,
           state: "AWAITING_ORDER_CONFIRMATION",
           assistantMessage: msg,
-          structured: {
-            type: "order_preview",
-            message: msg,
-            total_inr: pd.total_inr,
-            estimated_eta_minutes: pd.estimated_eta_minutes,
-            requires_high_value_confirmation: pd.requires_high_value_confirmation,
-          },
+          structured: previewStructured,
           trace,
           events,
           pendingAction: {
@@ -1538,9 +1634,14 @@ export async function handleGenieChatTurn(params: {
         restaurants: Array<{
           id: string;
           name: string;
+          rating?: number;
+          cuisine?: string;
           matching_dishes: Array<{
             id: string;
             name: string;
+            veg_type?: "veg" | "egg" | "nonveg";
+            jain_friendly?: boolean;
+            allergens?: string[];
             price_inr: number;
             eta_minutes: number;
             spice_level: number;
@@ -1590,7 +1691,14 @@ export async function handleGenieChatTurn(params: {
         });
       }
 
-      const recs: Array<RecommendedDishRef & { allergen_note: string }> = [];
+      const recs: Array<RecommendedDishRef & {
+        allergen_note: string;
+        restaurant_rating?: number;
+        cuisine?: string;
+        veg_type?: "veg" | "egg" | "nonveg";
+        jain_friendly?: boolean;
+        allergens?: string[];
+      }> = [];
       for (const r of restaurants) {
         const d = r.matching_dishes[0];
         if (!d) continue;
@@ -1600,6 +1708,11 @@ export async function handleGenieChatTurn(params: {
           dishName: d.name,
           restaurantId: r.id,
           restaurantName: r.name,
+          restaurant_rating: r.rating,
+          cuisine: r.cuisine,
+          veg_type: d.veg_type,
+          jain_friendly: d.jain_friendly,
+          allergens: d.allergens,
           priceInr: d.price_inr,
           etaMinutes: d.eta_minutes,
           spiceLevel: d.spice_level,
@@ -1753,6 +1866,28 @@ export async function handleGenieChatTurn(params: {
         isHinglish,
       );
 
+      const recCardItems: RecommendationCardDTO[] = recs.map((r) => ({
+        index: r.index,
+        restaurant_id: r.restaurantId,
+        restaurant_name: r.restaurantName,
+        restaurant_rating: r.restaurant_rating,
+        cuisine: r.cuisine,
+        dish_id: r.dishId,
+        dish_name: r.dishName,
+        veg_type: r.veg_type,
+        jain_friendly: r.jain_friendly,
+        price_inr: r.priceInr,
+        eta_minutes: r.etaMinutes,
+        spice_level: r.spiceLevel,
+        allergens: r.allergens,
+        allergen_note: r.allergen_note,
+      }));
+      const recStructured: StructuredAssistantPayload = {
+        type: "recommendations",
+        message: msg,
+        items: recCardItems,
+      };
+
       await updateConversationStateAndMemory({
         conversationId: params.conversationId,
         currentState,
@@ -1760,27 +1895,18 @@ export async function handleGenieChatTurn(params: {
         memory: nextMem,
         activeConstraints: convConstraints,
       });
-      await appendAssistantMessage(params.conversationId, msg, trace);
+      await appendAssistantMessage(
+        params.conversationId,
+        msg,
+        trace,
+        recStructured,
+      );
 
       return finish({
         conversationId: params.conversationId,
         state: "BROWSING",
         assistantMessage: msg,
-        structured: {
-          type: "recommendations",
-          message: msg,
-          items: recs.map((r) => ({
-            index: r.index,
-            restaurant_id: r.restaurantId,
-            restaurant_name: r.restaurantName,
-            dish_id: r.dishId,
-            dish_name: r.dishName,
-            price_inr: r.priceInr,
-            eta_minutes: r.etaMinutes,
-            spice_level: r.spiceLevel,
-            allergen_note: r.allergen_note,
-          })),
-        },
+        structured: recStructured,
         trace,
         events,
         pendingAction: null,

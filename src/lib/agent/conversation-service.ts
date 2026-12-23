@@ -273,25 +273,37 @@ export async function appendUserMessage(
 }
 
 /**
- * Trusted server-only helper for persisting ASSISTANT messages with sanitized traces.
+ * Trusted server-only helper for persisting ASSISTANT messages with sanitized traces
+ * and optional safe structured UI payloads (recommendations, order previews, approvals,
+ * order confirmation/tracking cards) so rich chat cards survive page refresh.
  * Never exposed to browser role selection.
  */
 export async function appendAssistantMessage(
   conversationId: string,
   content: string,
   trace?: SafeToolTraceItem[],
+  structured?: unknown,
 ) {
   const db = getDb();
-  const safeTrace = trace
-    ? (stripSensitiveKeys(trace) as Prisma.InputJsonValue)
-    : undefined;
+  let toolCallsPayload: Prisma.InputJsonValue | undefined;
+  if (trace !== undefined || structured !== undefined) {
+    const safeTrace = trace ? stripSensitiveKeys(trace) : [];
+    toolCallsPayload = (
+      structured !== undefined
+        ? {
+            trace: safeTrace,
+            structured: stripSensitiveKeys(structured),
+          }
+        : safeTrace
+    ) as Prisma.InputJsonValue;
+  }
 
   return db.message.create({
     data: {
       conversationId,
       role: "ASSISTANT",
       content: sanitizeTraceText(content).length > 0 ? content : "",
-      ...(safeTrace !== undefined ? { toolCalls: safeTrace } : {}),
+      ...(toolCallsPayload !== undefined ? { toolCalls: toolCallsPayload } : {}),
     },
     select: SAFE_MESSAGE_SELECT,
   });
