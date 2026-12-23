@@ -3,7 +3,9 @@ import { signSessionToken } from "@/lib/auth/jwt";
 import { verifyPassword } from "@/lib/auth/password";
 import { enforceRateLimit, getClientIp } from "@/lib/auth/rate-limit";
 import { setSessionCookie, verifyCsrfOrigin } from "@/lib/auth/session";
-import { SAFE_USER_SELECT } from "@/lib/auth/types";
+import {
+  SAFE_USER_WITH_DEFAULT_ADDRESS_SELECT,
+} from "@/lib/auth/types";
 import { getDb } from "@/lib/db/client";
 import { loginSchema } from "@/lib/validation/auth";
 
@@ -25,7 +27,7 @@ export async function POST(request: Request) {
     const record = await db.user.findUnique({
       where: { email: input.email },
       select: {
-        ...SAFE_USER_SELECT,
+        ...SAFE_USER_WITH_DEFAULT_ADDRESS_SELECT,
         passwordHash: true,
       },
     });
@@ -60,6 +62,7 @@ export async function POST(request: Request) {
       city: record.city,
       createdAt: record.createdAt,
       updatedAt: record.updatedAt,
+      defaultAddress: record.addresses[0] ?? null,
     };
 
     const response = jsonOk({ user: safeUser }, 200);
