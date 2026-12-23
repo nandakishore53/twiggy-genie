@@ -3,25 +3,38 @@
 import * as React from "react";
 import type { SpeechLang } from "@/hooks/use-speech-recognition";
 
-function selectBestVoice(
+export interface SelectedVoiceInfo {
+  voice: SpeechSynthesisVoice | null;
+  /** True only when a voice matches the requested language (e.g. `hi*` for `hi-IN`). */
+  matchesLanguage: boolean;
+  /** True when speaking in a fallback voice because the requested language isn't installed. */
+  isFallback: boolean;
+}
+
+export function selectBestVoice(
   voices: readonly SpeechSynthesisVoice[],
   lang: SpeechLang,
-): SpeechSynthesisVoice | null {
-  if (voices.length === 0) return null;
+): SelectedVoiceInfo {
+  if (voices.length === 0) {
+    return { voice: null, matchesLanguage: false, isFallback: false };
+  }
   const exact = voices.find((v) => v.lang.toLowerCase() === lang.toLowerCase());
-  if (exact) return exact;
+  if (exact) return { voice: exact, matchesLanguage: true, isFallback: false };
 
   const prefix = lang.split("-")[0]?.toLowerCase() ?? "en";
   const sameLang = voices.find((v) =>
     v.lang.toLowerCase().startsWith(prefix),
   );
-  if (sameLang) return sameLang;
+  if (sameLang) {
+    return { voice: sameLang, matchesLanguage: true, isFallback: false };
+  }
 
   // Fallback to Indian English or any English voice, then default.
   const enIn = voices.find((v) => v.lang.toLowerCase() === "en-in");
-  if (enIn) return enIn;
+  if (enIn) return { voice: enIn, matchesLanguage: false, isFallback: true };
   const enAny = voices.find((v) => v.lang.toLowerCase().startsWith("en"));
-  return enAny ?? voices[0] ?? null;
+  if (enAny) return { voice: enAny, matchesLanguage: false, isFallback: true };
+  return { voice: voices[0] ?? null, matchesLanguage: false, isFallback: true };
 }
 
 /**
@@ -76,6 +89,11 @@ export function useSpeechSynthesis(language: SpeechLang) {
     setSpeakingId(null);
   }, []);
 
+  const selectedVoice = React.useMemo(
+    () => selectBestVoice(voices, language),
+    [voices, language],
+  );
+
   const speak = React.useCallback(
     (id: string, text: string) => {
       if (
@@ -94,11 +112,12 @@ export function useSpeechSynthesis(language: SpeechLang) {
       }
 
       const utterance = new SpeechSynthesisUtterance(text.trim());
-      utterance.lang = language;
+      utterance.lang = selectedVoice.matchesLanguage
+        ? language
+        : (selectedVoice.voice?.lang ?? language);
       utterance.rate = 1;
       utterance.pitch = 1;
-      const chosen = selectBestVoice(voices, language);
-      if (chosen) utterance.voice = chosen;
+      if (selectedVoice.voice) utterance.voice = selectedVoice.voice;
 
       utterance.onstart = () => setSpeakingId(id);
       utterance.onend = () =>
@@ -113,7 +132,7 @@ export function useSpeechSynthesis(language: SpeechLang) {
         setSpeakingId(null);
       }
     },
-    [language, voices],
+    [language, selectedVoice],
   );
 
   return {
@@ -123,6 +142,7 @@ export function useSpeechSynthesis(language: SpeechLang) {
     setAutoRead,
     speak,
     stop,
-    hasPreferredVoice: Boolean(selectBestVoice(voices, language)),
+    hasPreferredVoice: selectedVoice.matchesLanguage,
+    usingFallbackVoice: selectedVoice.isFallback,
   };
 }

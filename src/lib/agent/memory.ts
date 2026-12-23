@@ -121,11 +121,14 @@ export function resolveRecommendationOrdinal(
 
   const lower = text.toLowerCase();
   let ordinal: number | null = null;
-  if (/\b(first|1st|one)\b/.test(lower) && !/\b(second|2nd|third|3rd)\b/.test(lower)) {
+  if (
+    /\b(first|1st|one|pehla|pehle|pahla|pahela)\b/.test(lower) &&
+    !/\b(second|2nd|third|3rd|dusra|doosra|teesra|tisra)\b/.test(lower)
+  ) {
     ordinal = 1;
-  } else if (/\b(second|2nd)\b/.test(lower)) {
+  } else if (/\b(second|2nd|dusra|doosra|dusre|doosre)\b/.test(lower)) {
     ordinal = 2;
-  } else if (/\b(third|3rd)\b/.test(lower)) {
+  } else if (/\b(third|3rd|teesra|tisra|teesre|tisre)\b/.test(lower)) {
     ordinal = 3;
   }
 

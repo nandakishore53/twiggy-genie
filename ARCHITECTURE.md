@@ -1,6 +1,6 @@
 # Twiggy Genie — Architecture Overview
 
-> **Scope note:** This document describes the **implemented Phase 1B–5C.1 architecture** and pending deployment roadmap. *(See [docs/EVALUATIONS.md](./docs/EVALUATIONS.md) for official 40-intent, 52-scenario adversarial, and 15-scenario multi-turn conversational evaluation results.)*
+> **Scope note:** This document describes the **implemented Phase 1B–6A architecture** and deployment readiness plan (see [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md)). *(See [docs/EVALUATIONS.md](./docs/EVALUATIONS.md) for official 40-intent, 52-scenario adversarial, and 15-scenario multi-turn conversational evaluation results.)*
 
 ## 1. Confirmed Architectural Principles
 

@@ -1,21 +1,41 @@
 import { handleApiError } from "@/lib/api/errors";
+import { StageTimeoutError, withStageTimeout } from "@/lib/api/timeouts";
 import { requireAuth } from "@/lib/auth/require-user";
 import { handleGenieChatTurn } from "@/lib/agent/llm/chat-orchestrator";
 import {
   encodeSseEvent,
   type GenieSseEvent,
 } from "@/lib/agent/llm/stream-types";
+import { reconcileTurnOutcome } from "@/lib/agent/reconciliation";
 import { chatRequestSchema } from "@/lib/validation/agent";
 
 /**
  * Real incremental Server-Sent Events streaming endpoint for the Genie Web UI.
  * Emits authentic lifecycle and MCP tool events as they execute on the server,
  * never raw partial JSON, tokens, or internal reasoning.
- * Preserves existing non-streaming `POST /api/chat` for API/eval clients.
+ *
+ * Timeout & disconnect safety:
+ * - Auth runs with a non-mutating 15s deadline.
+ * - Chat turn runs with a bounded 45s deadline and correlation ID.
+ * - If the turn times out, the server runs read-only DB reconciliation before
+ *   emitting an honest error event — never claiming no order was placed unless
+ *   verified.
+ * - If the client disconnects mid-stream, SSE emission stops cleanly while
+ *   in-flight DB transactions keep their atomic single-use guarantees.
  */
+export const maxDuration = 60;
+
 export async function POST(request: Request) {
+  const correlationId = `sse-${crypto.randomUUID().slice(0, 8)}`;
+  const startedAt = new Date();
+
   try {
-    const auth = await requireAuth(request);
+    const auth = await withStageTimeout(
+      "auth",
+      15_000,
+      () => requireAuth(request),
+      { correlationId, mutating: false, parentSignal: request.signal },
+    );
     const body = (await request.json()) as unknown;
     const input = chatRequestSchema.parse(body);
 
@@ -48,13 +68,20 @@ export async function POST(request: Request) {
             timestamp: new Date().toISOString(),
           });
 
-          const result = await handleGenieChatTurn({
-            user: auth.user,
-            conversationId: input.conversationId,
-            userMessage: input.message,
-            clientMessageId: input.clientMessageId,
-            onEvent: safeSend,
-          });
+          const result = await withStageTimeout(
+            "chat_turn",
+            45_000,
+            (signal) =>
+              handleGenieChatTurn({
+                user: auth.user,
+                conversationId: input.conversationId,
+                userMessage: input.message,
+                clientMessageId: input.clientMessageId,
+                abortSignal: signal,
+                onEvent: safeSend,
+              }),
+            { correlationId, mutating: true },
+          );
 
           // Stream safe user-facing structured card events right as they become ready.
           if (result.structured.type === "recommendations") {
@@ -76,7 +103,10 @@ export async function POST(request: Request) {
               pendingAction: result.pendingAction,
               structured: result.structured,
             });
-          } else if (result.structured.type === "order_preview" && result.pendingAction) {
+          } else if (
+            result.structured.type === "order_preview" &&
+            result.pendingAction
+          ) {
             safeSend({
               type: "approval_required",
               pendingAction: result.pendingAction,
@@ -131,15 +161,42 @@ export async function POST(request: Request) {
             duplicateTurn: result.duplicateTurn,
           });
         } catch (err) {
-          const message =
-            err instanceof Error
-              ? err.message
-              : "Something went wrong while processing your message.";
-          safeSend({
-            type: "error",
-            code: "STREAM_ERROR",
-            message,
-          });
+          if (err instanceof StageTimeoutError) {
+            const recon = await reconcileTurnOutcome({
+              userId: auth.user.id,
+              conversationId: input.conversationId,
+              clientMessageId: input.clientMessageId,
+              startedAt,
+            });
+            safeSend({
+              type: "error",
+              code: err.code,
+              message:
+                recon.outcome_status === "order_detected" &&
+                recon.attributed_order?.order_number
+                  ? `This request timed out, but we confirmed order ${recon.attributed_order.order_number} (₹${recon.attributed_order.total_inr}) for this turn with status ${recon.attributed_order.status}.`
+                  : err.message,
+            });
+          } else {
+            // Never expose raw internal exceptions, DB errors, or secrets in SSE.
+            const safeMsg =
+              err instanceof Error && err.name === "AppError"
+                ? err.message
+                : "Something went wrong while processing your message. Please check your cart or orders before retrying.";
+            console.error(
+              JSON.stringify({
+                level: "error",
+                event: "chat_stream_error",
+                correlation_id: correlationId,
+                error_name: err instanceof Error ? err.name : "UnknownError",
+              }),
+            );
+            safeSend({
+              type: "error",
+              code: "STREAM_ERROR",
+              message: safeMsg,
+            });
+          }
         } finally {
           safeClose();
         }
@@ -153,6 +210,7 @@ export async function POST(request: Request) {
         "Cache-Control": "no-store, no-cache, must-revalidate, private",
         Connection: "keep-alive",
         "X-Accel-Buffering": "no",
+        "X-Correlation-Id": correlationId,
       },
     });
   } catch (err) {

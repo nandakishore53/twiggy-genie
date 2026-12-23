@@ -1,4 +1,6 @@
-# Development Guide — Twiggy Genie (Phase 5A)
+# Development Guide — Twiggy Genie (Phase 6A)
+
+For production Vercel deployment, environment variable tables, and the read-only Neon PostgreSQL migration plan, see [DEPLOYMENT.md](./DEPLOYMENT.md).
 
 ## 1. Environment Variables & Neon Setup
 

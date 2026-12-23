@@ -11,6 +11,7 @@ import {
   extractExplicitDietFromText,
   extractExplicitEtaFromText,
   extractExplicitSpiceFromText,
+  isAllergenGroundedInText,
   reconcileMaxPriceWithUserText,
   type BudgetScope,
 } from "@/lib/agent/llm/constraint-normalizer";
@@ -52,6 +53,7 @@ export async function planTurnWithGemini(params: {
   activeConstraints?: ConversationConstraints;
   recentMessages?: ReadonlyArray<{ role: string; content: string }>;
   modelId?: string;
+  abortSignal?: AbortSignal;
 }): Promise<PlannedTurnOutput> {
   const { model, modelId } = getGeminiLanguageModel(params.modelId);
   let usage = createEmptyUsage(modelId);
@@ -85,7 +87,9 @@ export async function planTurnWithGemini(params: {
         prompt,
         temperature: 0,
         maxOutputTokens: 512,
-        abortSignal: AbortSignal.timeout(25_000),
+        abortSignal: params.abortSignal
+          ? AbortSignal.any([params.abortSignal, AbortSignal.timeout(25_000)])
+          : AbortSignal.timeout(25_000),
       });
       const latencyMs = performance.now() - start;
 
@@ -105,14 +109,19 @@ export async function planTurnWithGemini(params: {
 
       const plan = result.output;
 
-      // Deterministic enrichment: never let the LLM silently drop explicit text rules.
+      // Deterministic enrichment & grounding:
+      // - Keep every allergen explicitly stated in user text.
+      // - Drop ungrounded LLM schema-enum hallucinations so a single weird model
+      //   response can never silently poison `activeConstraints` with all 7 allergens.
       const textAllergens = extractExplicitAllergensFromText(params.userMessage);
-      if (textAllergens.length > 0) {
-        const merged = new Set([
-          ...(plan.exclude_allergens ?? []),
-          ...textAllergens,
-        ]);
+      const groundedPlanAllergens = (plan.exclude_allergens ?? []).filter((a) =>
+        isAllergenGroundedInText(a, params.userMessage),
+      );
+      if (groundedPlanAllergens.length > 0 || textAllergens.length > 0) {
+        const merged = new Set([...groundedPlanAllergens, ...textAllergens]);
         plan.exclude_allergens = [...merged];
+      } else {
+        plan.exclude_allergens = undefined;
       }
       const textDiet = extractExplicitDietFromText(params.userMessage);
       if (textDiet && !plan.diet) {

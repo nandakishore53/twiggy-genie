@@ -109,13 +109,16 @@ export function GenieWorkspace({
   const tts = useSpeechSynthesis(speechLang);
   const stt = useSpeechRecognition({
     language: speechLang,
+    sessionKey: draftKey,
     onBeforeStart: tts.stop, // Mutual exclusion: never record our own playback
-    onFinalTranscript: (transcript) => {
-      // Append recognized text safely without discarding typed text or auto-sending.
+    onFinalTranscript: (transcript, targetKey) => {
+      // Append recognized text strictly to the session's original draft without
+      // discarding typed text or auto-sending.
       setDrafts((prev) => {
-        const cur = prev[draftKey] ?? "";
-        const next = cur.trim().length > 0 ? `${cur.trimEnd()} ${transcript}` : transcript;
-        return { ...prev, [draftKey]: next.slice(0, 2000) };
+        const cur = prev[targetKey] ?? "";
+        const next =
+          cur.trim().length > 0 ? `${cur.trimEnd()} ${transcript}` : transcript;
+        return { ...prev, [targetKey]: next.slice(0, 2000) };
       });
       composerRef.current?.focus();
     },
@@ -123,7 +126,7 @@ export function GenieWorkspace({
 
   // Opt-in auto read-aloud: ONLY speaks finalized assistant messages (never SSE chunks).
   React.useEffect(() => {
-    if (!tts.autoRead || chat.sending || stt.listening) return;
+    if (!tts.autoRead || chat.sending || stt.busy) return;
     const last = chat.messages[chat.messages.length - 1];
     if (
       !last ||
@@ -134,9 +137,9 @@ export function GenieWorkspace({
       return;
     }
     lastAutoSpokenIdRef.current = last.id;
-    const summary = buildSpokenSummary(last.content, last.structured);
+    const summary = buildSpokenSummary(last.content, last.structured, speechLang);
     if (summary) tts.speak(last.id, summary);
-  }, [chat.messages, chat.sending, stt.listening, tts]);
+  }, [chat.messages, chat.sending, stt.busy, speechLang, tts]);
 
   const scrollToBottom = React.useCallback((smooth = true) => {
     const el = scrollContainerRef.current;
@@ -626,7 +629,11 @@ export function GenieWorkspace({
                                   stt.cancel();
                                   tts.speak(
                                     msg.id,
-                                    buildSpokenSummary(msg.content, msg.structured),
+                                    buildSpokenSummary(
+                                      msg.content,
+                                      msg.structured,
+                                      speechLang,
+                                    ),
                                   );
                                 }
                               }}
@@ -686,13 +693,14 @@ export function GenieWorkspace({
           value={currentDraft}
           onChange={setCurrentDraft}
           onSubmit={() => {
-            stt.cancel();
+            if (stt.busy) return;
             void handleSendText(currentDraft);
           }}
           onStop={chat.stopGeneration}
           sending={chat.sending}
           voice={{
             supported: stt.supported,
+            status: stt.status,
             listening: stt.listening,
             language: speechLang,
             interimTranscript: stt.interimTranscript,

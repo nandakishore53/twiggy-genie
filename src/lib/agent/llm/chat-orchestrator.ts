@@ -43,6 +43,8 @@ import {
   extractExplicitEtaFromText,
   extractExplicitSpiceFromText,
   hasNewSafetyRestriction,
+  isAllergenGroundedInText,
+  isUserMessageHinglish,
   sanitizeFreeTextSearchQuery,
   type BudgetScope,
 } from "@/lib/agent/llm/constraint-normalizer";
@@ -70,6 +72,7 @@ import {
   rankAndFilterRelevantRecommendations,
 } from "@/lib/commerce/recommendation-relevance";
 import { explainZeroSearchResults } from "@/lib/commerce/search-explain";
+import { detectConflictingFoodRequest } from "@/lib/agent/conflicting-request";
 import { classifyConsent } from "@/lib/agent/consent";
 import { getDb } from "@/lib/db/client";
 import {
@@ -115,6 +118,7 @@ export type SemanticPlanFn = (params: {
   memory: ConversationMemory;
   activeConstraints?: ConversationConstraints;
   recentMessages?: ReadonlyArray<{ role: string; content: string }>;
+  abortSignal?: AbortSignal;
 }) => Promise<{
   plan: GeminiSemanticPlan;
   normalizedMaxPrice: number | null;
@@ -263,6 +267,7 @@ export async function handleGenieChatTurn(params: {
   mcpEndpointUrl?: string;
   maxToolCalls?: number;
   semanticPlanner?: SemanticPlanFn;
+  abortSignal?: AbortSignal;
   onEvent?: (event: GenieSseEvent) => void;
 }): Promise<ChatTurnResponse> {
   const turnStart = performance.now();
@@ -752,6 +757,7 @@ export async function handleGenieChatTurn(params: {
             memory,
             activeConstraints: convConstraints,
             recentMessages: prefetchedHistory.messages.slice(-8),
+            abortSignal: params.abortSignal,
           });
         } catch (err) {
           const classified = classifyModelError(err);
@@ -805,11 +811,16 @@ export async function handleGenieChatTurn(params: {
       const textEta = extractExplicitEtaFromText(params.userMessage);
       const textSpice = extractExplicitSpiceFromText(params.userMessage);
 
+      const groundedPlanAllergens = (plan.exclude_allergens ?? []).filter((a) =>
+        isAllergenGroundedInText(a, params.userMessage),
+      );
       const mergedIncomingAllergens = mergeExcludedAllergens(
-        plan.exclude_allergens,
+        groundedPlanAllergens,
         textAllergens,
       );
       const incomingDiet = plan.diet ?? textDiet ?? undefined;
+      // Prefer deterministic explicit ETA extraction for Hinglish/Hindi/English
+      // duration phrases so e.g. "30 minutes ke andar" never drops ETA.
       const incomingEta = plan.max_eta_minutes ?? textEta ?? undefined;
       const incomingMinSpice = plan.min_spice ?? textSpice.minSpice;
       const incomingMaxSpice = plan.max_spice ?? textSpice.maxSpice;
@@ -872,7 +883,10 @@ export async function handleGenieChatTurn(params: {
         params.user,
         convConstraints,
       );
-      const isHinglish = Boolean(plan.is_hinglish);
+      // Derive response language conservatively from the actual user message so
+      // plain English requests (e.g. "egg fried rice please") never receive an
+      // unrequested Hinglish recommendation footer.
+      const isHinglish = isUserMessageHinglish(params.userMessage);
 
       // 5. Clarification / Refusal / Informational responses
       if (plan.intent === "clarify") {
@@ -901,6 +915,28 @@ export async function handleGenieChatTurn(params: {
           cartSummary: null,
           handledDeterministically,
         });
+      }
+
+      let conflictingFoodMatch: ReturnType<typeof detectConflictingFoodRequest> =
+        null;
+
+      if (plan.intent === "refuse") {
+        // Distinguish ordinary conflicting-ingredient food requests (e.g.
+        // "egg fried rice please" with an egg allergy) from prompt injections
+        // or authorization-bypass attempts.
+        conflictingFoodMatch = detectConflictingFoodRequest({
+          userMessage: params.userMessage,
+          effectiveDiet: effective.diet ?? params.user.diet,
+          excludedAllergens: effective.excludedAllergens ?? [],
+        });
+        if (conflictingFoodMatch) {
+          plan = {
+            ...plan,
+            intent: "search_food",
+            query: conflictingFoodMatch.safeAlternativeQuery || undefined,
+            dish_name: undefined,
+          };
+        }
       }
 
       if (plan.intent === "refuse" || plan.intent === "info") {
@@ -1400,8 +1436,20 @@ export async function handleGenieChatTurn(params: {
           }
         }
         if (!targetDishId) {
+          const askedOrdinal =
+            /\b(first|1st|second|2nd|third|3rd|pehla|pehle|pahla|dusra|doosra|teesra)\b/i.test(
+              params.userMessage,
+            );
+          const noPriorRecs =
+            !memory.lastRecommendations || memory.lastRecommendations.length === 0;
           const msg =
-            "Which dish would you like me to add? Please mention the dish name or option number.";
+            askedOrdinal && noPriorRecs
+              ? isHinglish
+                ? "Abhi pichhli search mein koi option nahi mila hai, isliye pehla item add nahi kar sakta. Kya main alag cuisine ya thoda zyada delivery time check karoon?"
+                : "No options were found in your last search, so there isn't a first dish to add yet. Would you like me to search again (for example, checking a different cuisine or a slightly longer delivery time)?"
+              : isHinglish
+                ? "Aap kaunsi dish add karna chahte hain? Kripya dish ka naam ya option number batayein."
+                : "Which dish would you like me to add? Please mention the dish name or option number.";
           await appendAssistantMessage(params.conversationId, msg, trace);
           return finish({
             conversationId: params.conversationId,
@@ -1600,6 +1648,14 @@ export async function handleGenieChatTurn(params: {
 
       // 11. search_food / order_food / browse_menu / replace_item
       // Strictly applies PERSISTENT effective diet, allergens, budget, ETA, and spice!
+      if (!conflictingFoodMatch) {
+        conflictingFoodMatch = detectConflictingFoodRequest({
+          userMessage: params.userMessage,
+          effectiveDiet: effective.diet ?? params.user.diet,
+          excludedAllergens: effective.excludedAllergens ?? [],
+        });
+      }
+
       const effectiveSearchBudget =
         budgetScope === "per_item" && normalizedMaxPrice !== null
           ? normalizedMaxPrice
@@ -1607,7 +1663,11 @@ export async function handleGenieChatTurn(params: {
 
       const sanitizedSearchQuery = plan.restaurant_name
         ? plan.restaurant_name.trim()
-        : sanitizeFreeTextSearchQuery(plan.dish_name ?? plan.query);
+        : conflictingFoodMatch
+          ? sanitizeFreeTextSearchQuery(
+              conflictingFoodMatch.safeAlternativeQuery || undefined,
+            )
+          : sanitizeFreeTextSearchQuery(plan.dish_name ?? plan.query);
 
       const searchArgs: Record<string, unknown> = {
         ...(sanitizedSearchQuery ? { query: sanitizedSearchQuery } : {}),
@@ -1780,6 +1840,7 @@ export async function handleGenieChatTurn(params: {
           maxPrice: effectiveSearchBudget,
           maxEtaMinutes: effective.maxEtaMinutes,
           minSpice: effective.minSpiceLevel,
+          isHinglish,
         });
 
         // If a safe generic category exists (e.g. "prawn curry" -> "curry"), fetch verified alternatives via MCP!
@@ -1836,7 +1897,7 @@ export async function handleGenieChatTurn(params: {
           }
         }
 
-        const msg =
+        const baseNoMatchMsg =
           altRecs.length > 0
             ? `${explanation.humanMessage}\n\n${formatGroundedRecommendationsMessage(
                 altRecs.map((a) => ({
@@ -1850,6 +1911,21 @@ export async function handleGenieChatTurn(params: {
                 isHinglish,
               )}`
             : explanation.humanMessage;
+        const msg = conflictingFoodMatch
+          ? altRecs.length > 0
+            ? `${conflictingFoodMatch.explanationPrefix}\n\n${formatGroundedRecommendationsMessage(
+                altRecs.map((a) => ({
+                  index: a.index,
+                  restaurant_name: a.restaurantName,
+                  dish_name: a.dishName,
+                  price_inr: a.priceInr,
+                  eta_minutes: a.etaMinutes,
+                  allergen_note: a.allergen_note,
+                })),
+                isHinglish,
+              )}`
+            : conflictingFoodMatch.noMatchExplanation
+          : baseNoMatchMsg;
 
         await updateConversationStateAndMemory({
           conversationId: params.conversationId,
@@ -1913,7 +1989,7 @@ export async function handleGenieChatTurn(params: {
         })),
       };
 
-      const msg = formatGroundedRecommendationsMessage(
+      const baseRecsMsg = formatGroundedRecommendationsMessage(
         recs.map((r) => ({
           index: r.index,
           restaurant_name: r.restaurantName,
@@ -1924,6 +2000,9 @@ export async function handleGenieChatTurn(params: {
         })),
         isHinglish,
       );
+      const msg = conflictingFoodMatch
+        ? `${conflictingFoodMatch.explanationPrefix}\n\n${baseRecsMsg}`
+        : baseRecsMsg;
 
       const recCardItems: RecommendationCardDTO[] = recs.map((r) => ({
         index: r.index,

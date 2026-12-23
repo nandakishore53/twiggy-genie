@@ -4,6 +4,13 @@ import * as React from "react";
 
 export type SpeechLang = "en-IN" | "hi-IN";
 
+export type SpeechRecognitionStatus =
+  | "idle"
+  | "starting"
+  | "listening"
+  | "finalizing"
+  | "error";
+
 export type SpeechRecognitionErrorKind =
   | "unsupported"
   | "permission_denied"
@@ -85,100 +92,212 @@ function mapBrowserError(code: string): SpeechRecognitionErrorKind {
   return "error";
 }
 
+const FINALIZE_SAFETY_TIMEOUT_MS = 2500;
+
+export function isSpeechRecognitionBusy(
+  status: SpeechRecognitionStatus,
+): boolean {
+  return (
+    status === "starting" || status === "listening" || status === "finalizing"
+  );
+}
+
 export interface UseSpeechRecognitionOptions {
   language: SpeechLang;
-  onFinalTranscript: (transcript: string) => void;
+  /**
+   * Scopes an active recognition session to the current conversation draft.
+   * If the user switches conversations while listening/finalizing, the session
+   * is invalidated immediately so late callbacks never mutate the new draft.
+   */
+  sessionKey: string;
+  onFinalTranscript: (transcript: string, sessionKey: string) => void;
   onBeforeStart?: () => void;
 }
 
 /**
  * Browser-native speech recognition hook (zero paid APIs, zero audio storage).
- * Never auto-requests mic permission on mount, never auto-submits transcripts,
- * and deduplicates repeated final recognition results.
+ *
+ * Safety guarantees:
+ * - Explicit lifecycle states: idle | starting | listening | finalizing | error.
+ * - Never auto-requests mic permission on mount and never auto-submits.
+ * - `stop()` enters `finalizing` so delayed final results (e.g. an allergy
+ *   spoken at the end of a sentence) are appended before restoring submit.
+ * - `cancel()` immediately invalidates the active session ID so late
+ *   recognition callbacks cannot mutate any draft.
+ * - Scoped by `sessionKey` so conversation switches never leak transcripts.
  */
 export function useSpeechRecognition(options: UseSpeechRecognitionOptions) {
-  const { language, onFinalTranscript, onBeforeStart } = options;
+  const { language, sessionKey, onFinalTranscript, onBeforeStart } = options;
 
   const supported = React.useSyncExternalStore(
     () => () => {},
     () => Boolean(getSpeechRecognitionCtor()),
     () => false,
   );
-  const [listening, setListening] = React.useState(false);
+  const [status, setStatus] = React.useState<SpeechRecognitionStatus>("idle");
   const [interimTranscript, setInterimTranscript] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
   const [errorKind, setErrorKind] =
     React.useState<SpeechRecognitionErrorKind | null>(null);
 
+  const statusRef = React.useRef<SpeechRecognitionStatus>("idle");
   const recognitionRef = React.useRef<BrowserSpeechRecognitionLike | null>(null);
   const activeSessionIdRef = React.useRef(0);
+  const activeSessionKeyRef = React.useRef<string | null>(null);
+  const currentSessionKeyRef = React.useRef(sessionKey);
+  const finalizeTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
   const seenFinalsRef = React.useRef<Set<string>>(new Set());
-  const cancelledRef = React.useRef(false);
+  const sessionHadErrorRef = React.useRef(false);
   const onFinalRef = React.useRef(onFinalTranscript);
   const onBeforeStartRef = React.useRef(onBeforeStart);
+
+  const setStatusSynced = React.useCallback((next: SpeechRecognitionStatus) => {
+    statusRef.current = next;
+    setStatus(next);
+  }, []);
+
+  const clearFinalizeTimer = React.useCallback(() => {
+    if (finalizeTimerRef.current !== null) {
+      clearTimeout(finalizeTimerRef.current);
+      finalizeTimerRef.current = null;
+    }
+  }, []);
 
   React.useEffect(() => {
     onFinalRef.current = onFinalTranscript;
     onBeforeStartRef.current = onBeforeStart;
   }, [onFinalTranscript, onBeforeStart]);
 
-  React.useEffect(() => {
-    return () => {
-      cancelledRef.current = true;
-      try {
-        recognitionRef.current?.abort();
-      } catch {
-        // ignore teardown errors
-      }
-      recognitionRef.current = null;
-    };
-  }, []);
-
-  const stop = React.useCallback(() => {
-    const rec = recognitionRef.current;
-    if (!rec) return;
-    try {
-      rec.stop();
-    } catch {
-      // ignore if already stopped
-    }
-  }, []);
-
   const cancel = React.useCallback(() => {
-    cancelledRef.current = true;
+    // Bump session ID immediately so any late callback from the cancelled
+    // recognition instance is strictly ignored.
+    activeSessionIdRef.current += 1;
+    activeSessionKeyRef.current = null;
+    sessionHadErrorRef.current = false;
+    clearFinalizeTimer();
     setInterimTranscript("");
-    setListening(false);
     setError(null);
     setErrorKind(null);
+    setStatusSynced("idle");
     const rec = recognitionRef.current;
     recognitionRef.current = null;
     if (rec) {
       try {
+        rec.onstart = null;
+        rec.onresult = null;
+        rec.onerror = null;
+        rec.onend = null;
         rec.abort();
       } catch {
-        // ignore
+        // ignore abort errors
       }
     }
-  }, []);
+  }, [clearFinalizeTimer, setStatusSynced]);
+
+  // Immediately invalidate any in-flight voice session if the conversation changes.
+  React.useEffect(() => {
+    const previous = currentSessionKeyRef.current;
+    currentSessionKeyRef.current = sessionKey;
+    if (
+      previous !== sessionKey &&
+      (isSpeechRecognitionBusy(statusRef.current) ||
+        recognitionRef.current !== null)
+    ) {
+      cancel();
+    }
+  }, [sessionKey, cancel]);
+
+  React.useEffect(() => {
+    return () => {
+      activeSessionIdRef.current += 1;
+      activeSessionKeyRef.current = null;
+      clearFinalizeTimer();
+      const rec = recognitionRef.current;
+      recognitionRef.current = null;
+      if (rec) {
+        try {
+          rec.onstart = null;
+          rec.onresult = null;
+          rec.onerror = null;
+          rec.onend = null;
+          rec.abort();
+        } catch {
+          // ignore teardown errors
+        }
+      }
+    };
+  }, [clearFinalizeTimer]);
+
+  const stop = React.useCallback(() => {
+    const rec = recognitionRef.current;
+    if (!rec) {
+      if (isSpeechRecognitionBusy(statusRef.current)) {
+        clearFinalizeTimer();
+        setInterimTranscript("");
+        setStatusSynced("idle");
+      }
+      return;
+    }
+    if (statusRef.current === "finalizing") return;
+
+    const stoppingSessionId = activeSessionIdRef.current;
+    setStatusSynced("finalizing");
+    clearFinalizeTimer();
+
+    // Safety net: if a browser never fires `onend` after `stop()`, release the
+    // composer back to `idle` after a short grace window without dropping text.
+    finalizeTimerRef.current = setTimeout(() => {
+      if (activeSessionIdRef.current !== stoppingSessionId) return;
+      recognitionRef.current = null;
+      activeSessionKeyRef.current = null;
+      finalizeTimerRef.current = null;
+      setInterimTranscript("");
+      if (!sessionHadErrorRef.current) {
+        setStatusSynced("idle");
+      }
+    }, FINALIZE_SAFETY_TIMEOUT_MS);
+
+    try {
+      rec.stop();
+    } catch {
+      clearFinalizeTimer();
+      recognitionRef.current = null;
+      activeSessionKeyRef.current = null;
+      setInterimTranscript("");
+      setStatusSynced("idle");
+    }
+  }, [clearFinalizeTimer, setStatusSynced]);
 
   const clearError = React.useCallback(() => {
     setError(null);
     setErrorKind(null);
-  }, []);
+    if (statusRef.current === "error") {
+      setStatusSynced("idle");
+    }
+  }, [setStatusSynced]);
 
   const start = React.useCallback(() => {
-    // Guard against overlapping sessions / rapid repeated clicks.
-    if (listening || recognitionRef.current) return;
+    // Synchronous guard against rapid repeated clicks / overlapping sessions.
+    if (
+      isSpeechRecognitionBusy(statusRef.current) ||
+      recognitionRef.current !== null
+    ) {
+      return;
+    }
 
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) {
       setErrorKind("unsupported");
       setError(FRIENDLY_ERROR_MESSAGES.unsupported);
+      setStatusSynced("error");
       return;
     }
 
     onBeforeStartRef.current?.();
-    cancelledRef.current = false;
+    clearFinalizeTimer();
+    sessionHadErrorRef.current = false;
     seenFinalsRef.current.clear();
     setError(null);
     setErrorKind(null);
@@ -186,13 +305,18 @@ export function useSpeechRecognition(options: UseSpeechRecognitionOptions) {
 
     const sessionId = activeSessionIdRef.current + 1;
     activeSessionIdRef.current = sessionId;
+    const capturedKey = currentSessionKeyRef.current;
+    activeSessionKeyRef.current = capturedKey;
+    setStatusSynced("starting");
 
     let rec: BrowserSpeechRecognitionLike;
     try {
       rec = new Ctor();
     } catch {
+      activeSessionKeyRef.current = null;
       setErrorKind("error");
       setError(FRIENDLY_ERROR_MESSAGES.error);
+      setStatusSynced("error");
       return;
     }
 
@@ -203,13 +327,22 @@ export function useSpeechRecognition(options: UseSpeechRecognitionOptions) {
 
     rec.onstart = () => {
       if (activeSessionIdRef.current !== sessionId) return;
-      setListening(true);
+      if (activeSessionKeyRef.current !== currentSessionKeyRef.current) return;
+      // Do not regress from `finalizing` back to `listening` if Stop was fast.
+      if (statusRef.current === "starting") {
+        setStatusSynced("listening");
+      }
     };
 
     rec.onresult = (event) => {
-      if (activeSessionIdRef.current !== sessionId || cancelledRef.current) {
+      if (activeSessionIdRef.current !== sessionId) return;
+      if (
+        !activeSessionKeyRef.current ||
+        activeSessionKeyRef.current !== currentSessionKeyRef.current
+      ) {
         return;
       }
+
       let interim = "";
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const res = event.results[i];
@@ -219,7 +352,7 @@ export function useSpeechRecognition(options: UseSpeechRecognitionOptions) {
           const dedupeKey = `${i}:${text.toLowerCase()}`;
           if (!seenFinalsRef.current.has(dedupeKey)) {
             seenFinalsRef.current.add(dedupeKey);
-            onFinalRef.current(text);
+            onFinalRef.current(text, activeSessionKeyRef.current);
           }
         } else {
           interim += (interim ? " " : "") + text;
@@ -230,37 +363,54 @@ export function useSpeechRecognition(options: UseSpeechRecognitionOptions) {
 
     rec.onerror = (event) => {
       if (activeSessionIdRef.current !== sessionId) return;
+      clearFinalizeTimer();
       const kind = mapBrowserError(event.error);
-      setListening(false);
+      recognitionRef.current = null;
+      activeSessionKeyRef.current = null;
       setInterimTranscript("");
       if (kind !== "aborted") {
+        sessionHadErrorRef.current = true;
         setErrorKind(kind);
         setError(FRIENDLY_ERROR_MESSAGES[kind]);
+        setStatusSynced("error");
+      } else {
+        setStatusSynced("idle");
       }
-      recognitionRef.current = null;
     };
 
     rec.onend = () => {
       if (activeSessionIdRef.current !== sessionId) return;
-      setListening(false);
-      setInterimTranscript("");
+      clearFinalizeTimer();
       recognitionRef.current = null;
+      activeSessionKeyRef.current = null;
+      setInterimTranscript("");
+      if (!sessionHadErrorRef.current) {
+        setStatusSynced("idle");
+      }
     };
 
     recognitionRef.current = rec;
     try {
       rec.start();
     } catch {
+      clearFinalizeTimer();
       recognitionRef.current = null;
-      setListening(false);
+      activeSessionKeyRef.current = null;
+      sessionHadErrorRef.current = true;
       setErrorKind("error");
       setError(FRIENDLY_ERROR_MESSAGES.error);
+      setStatusSynced("error");
     }
-  }, [language, listening]);
+  }, [clearFinalizeTimer, language, setStatusSynced]);
+
+  const busy = isSpeechRecognitionBusy(status);
 
   return {
     supported,
-    listening,
+    status,
+    busy,
+    listening: status === "listening" || status === "starting",
+    finalizing: status === "finalizing",
     interimTranscript,
     error,
     errorKind,

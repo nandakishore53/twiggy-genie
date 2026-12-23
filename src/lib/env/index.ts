@@ -152,6 +152,28 @@ export function getInternalMcpConfig(): {
     getAppEnv().APP_URL;
 
   const cleanBase = baseUrl.replace(/\/+$/, "");
+
+  // Never allow Vercel production deployments to call back into localhost/loopback.
+  if (process.env.VERCEL_ENV === "production") {
+    let parsedHost = "";
+    try {
+      parsedHost = new URL(cleanBase).hostname.toLowerCase();
+    } catch {
+      throw new Error(
+        "Invalid environment configuration for internal-mcp: resolved MCP base URL is not a valid URL.",
+      );
+    }
+    if (
+      parsedHost === "localhost" ||
+      parsedHost === "127.0.0.1" ||
+      parsedHost === "::1"
+    ) {
+      throw new Error(
+        "Invalid environment configuration for internal-mcp: MCP_INTERNAL_BASE_URL cannot point to localhost in Vercel production.",
+      );
+    }
+  }
+
   return {
     endpointUrl: `${cleanBase}/mcp`,
     bypassSecret: parsed.data.VERCEL_AUTOMATION_BYPASS_SECRET,

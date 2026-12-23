@@ -70,15 +70,25 @@ export class GenieMcpClient {
   async callTool<T = Record<string, unknown>>(
     name: RequiredMcpToolName,
     args: Record<string, unknown>,
+    options?: { signal?: AbortSignal; timeoutMs?: number },
   ): Promise<McpToolInvocationResult<T>> {
     if (!this.client) {
       await this.connect();
     }
 
-    const raw = await this.client!.callTool({
-      name,
-      arguments: args,
-    });
+    const requestOptions = {
+      timeout: options?.timeoutMs ?? 20_000,
+      ...(options?.signal ? { signal: options.signal } : {}),
+    };
+
+    const raw = await this.client!.callTool(
+      {
+        name,
+        arguments: args,
+      },
+      undefined,
+      requestOptions,
+    );
 
     const content = (raw.content as Array<{ type: string; text?: string }>) ?? [];
     const text = content[0]?.text ?? "";

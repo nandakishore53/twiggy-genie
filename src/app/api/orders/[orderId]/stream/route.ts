@@ -15,6 +15,8 @@ const DB_REFRESH_EVERY_TICKS = 4;
  * the pure timestamp-based simulator and closes cleanly on DELIVERED, CANCELLED,
  * abort, or serverless-safe 55-second window (client reconnects seamlessly).
  */
+export const maxDuration = 60;
+
 export async function GET(
   request: Request,
   context: { params: Promise<{ orderId: string }> },

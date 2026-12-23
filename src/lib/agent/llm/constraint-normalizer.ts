@@ -14,16 +14,72 @@ export interface NormalizedBudgetConstraint {
 }
 
 const STRICT_LT_PREFIX =
-  /\b(?:under|below|less\s+than|cheaper\s+than|lower\s+than|strictly\s+under)\s*(?:₹|rs\.?|inr)?\s*(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(k|bucks?|rupees?|inr|rs\.?)?/i;
+  /\b(?:under|below|less\s+than|cheaper\s+than|lower\s+than|strictly\s+under)\s*(?:₹|rs\.?|inr)?\s*(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(k\b|bucks?\b|rupees?\b|inr\b|rs\.?)?/gi;
 
 const STRICT_LT_HINGLISH =
-  /(?:₹|rs\.?|inr|रुपये|रुपए)?\s*(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(k|bucks?|rupees?|inr|rs\.?|रुपये|रुपए)?\s*(?:ke\s+andar|se\s+kam|se\s+neeche|ke\s+neeche|के\s+अंदर|से\s+कम|के\s+नीचे)/i;
+  /(?:₹|rs\.?|inr|रुपये|रुपए)?\s*(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(k\b|bucks?\b|rupees?\b|inr\b|rs\.?|रुपये|रुपए)?\s*(?:ke\s+andar|se\s+kam|se\s+neeche|ke\s+neeche|के\s+अंदर|से\s+कम|के\s+नीचे)/gi;
 
 const INCLUSIVE_LTE_PREFIX =
-  /\b(?:within|at\s+most|up\s+to|upto|max(?:imum)?|not\s+more\s+than|no\s+more\s+than|budget(?:\s+of)?)\s*(?:₹|rs\.?|inr)?\s*(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(k|bucks?|rupees?|inr|rs\.?)?/i;
+  /\b(?:within|at\s+most|up\s+to|upto|max(?:imum)?|not\s+more\s+than|no\s+more\s+than|budget(?:\s+of)?)\s*(?:₹|rs\.?|inr)?\s*(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(k\b|bucks?\b|rupees?\b|inr\b|rs\.?)?/gi;
 
 const INCLUSIVE_LTE_HINGLISH =
-  /(?:₹|rs\.?|inr|रुपये|रुपए)?\s*(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(k|bucks?|rupees?|inr|rs\.?|रुपये|रुपए)?\s*(?:tak|ke\s+budget\s+me(?:in)?|तक)/i;
+  /(?:₹|rs\.?|inr|रुपये|रुपए)?\s*(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(k\b|bucks?\b|rupees?\b|inr\b|rs\.?|रुपये|रुपए)?\s*(?:tak|ke\s+budget\s+me(?:in)?|तक)/gi;
+
+/**
+ * Units that prove a matched number is a duration, distance, count, rating, or
+ * spice level — NEVER a monetary budget.
+ */
+const NON_MONETARY_UNIT_AFTER_RE =
+  /^\s*[-\s]?(?:mins?|minutes?|hrs?|hours?|secs?|seconds?|kms?|kilometers?|kilometres?|meters?|metres?|m\b|people|persons?|heads?|plates?|dishes?|items?|pieces?|pcs?|portions?|servings?|stars?|rating|rated|spice|level|मिनट|घंटे|घंटा|सेकंड|किमी|लोग|प्लेट|पीस|स्टार|स्तर)(?=\s|$|[.,!?;:])/i;
+
+const MONETARY_CONTEXT_RE =
+  /(?:₹|\brs\.?|\binr\b|\brupees?\b|\bbucks?\b|\bbudget\b|\bprice\b|\bcost\b|\bunder\s+₹|\bbelow\s+₹|रुपये|रुपए)/i;
+
+const DURATION_NUMBER_RE =
+  /(\d{1,3})\s*(?:mins?|minutes?|hrs?|hours?|मिनट|घंटे|घंटा)/gi;
+
+function hasExplicitCurrencyUnit(match: RegExpExecArray): boolean {
+  const full = match[0] ?? "";
+  const unit = (match[2] ?? "").toLowerCase();
+  if (/(?:₹|rs\.?|inr|रुपये|रुपए)/i.test(full)) return true;
+  return /^(?:k|bucks?|rupees?|inr|rs\.?|रुपये|रुपए)$/i.test(unit);
+}
+
+function isNonMonetaryMatch(input: string, match: RegExpExecArray): boolean {
+  if (hasExplicitCurrencyUnit(match)) return false;
+
+  const afterMatch = input.slice(match.index + match[0].length);
+  if (NON_MONETARY_UNIT_AFTER_RE.test(afterMatch)) return true;
+
+  const full = match[0] ?? "";
+  if (
+    /\b(?:mins?|minutes?|hrs?|hours?|kms?|stars?|people|persons?|plates?)\b|मिनट|घंटे|घंटा/i.test(
+      full,
+    )
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Returns numeric values that appear explicitly as durations (e.g. `30` from
+ * "within 30 minutes" or "30 मिनट में") so LLM-proposed budgets never confuse
+ * delivery time with money.
+ */
+export function extractDurationNumbersFromText(text: string): Set<number> {
+  const nums = new Set<number>();
+  const re = new RegExp(DURATION_NUMBER_RE.source, DURATION_NUMBER_RE.flags);
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const val = Number(m[1]);
+    if (Number.isInteger(val) && val > 0 && val <= 300) {
+      nums.add(val);
+    }
+  }
+  return nums;
+}
 
 function parseNumericAmount(numStr: string, unit?: string): number | null {
   const cleaned = numStr.replace(/,/g, "");
@@ -59,105 +115,148 @@ export function normalizeBudgetToInclusiveMax(input: {
 }
 
 /**
- * Deterministically extracts unambiguous monetary constraints (English & Hinglish)
- * from raw user text so strict phrasing like "under ₹300" ALWAYS yields inclusive
- * `max_price: 299` even if an LLM outputs `max_price: 300`.
+ * Extracts ALL unambiguous explicit monetary constraints from raw user text.
+ * Skips non-monetary expressions (time, distance, counts, ratings, spice).
+ */
+export function extractAllExplicitBudgetsFromText(
+  text: string,
+): NormalizedBudgetConstraint[] {
+  const input = text.trim();
+  if (!input) return [];
+
+  const found: NormalizedBudgetConstraint[] = [];
+  const seenSpans = new Set<string>();
+
+  const collect = (regex: RegExp, operator: BudgetOperator) => {
+    const re = new RegExp(regex.source, regex.flags);
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(input)) !== null) {
+      if (!match[1] || isNonMonetaryMatch(input, match)) continue;
+      const amount = parseNumericAmount(match[1], match[2]);
+      if (amount === null) continue;
+      const key = `${match.index}:${match[0].length}`;
+      if (seenSpans.has(key)) continue;
+      // Avoid double-matching a substring already captured by a strict `<` match.
+      let overlaps = false;
+      for (const existing of found) {
+        if (
+          existing.amountInr === amount &&
+          (existing.rawMatch.includes(match[0].trim()) ||
+            match[0].trim().includes(existing.rawMatch))
+        ) {
+          overlaps = true;
+          break;
+        }
+      }
+      if (overlaps) continue;
+      seenSpans.add(key);
+      found.push({
+        amountInr: amount,
+        operator,
+        maxPriceInclusive: normalizeBudgetToInclusiveMax({ amount, operator }),
+        normalized: true,
+        rawMatch: match[0].trim(),
+      });
+    }
+  };
+
+  // Strict (<) patterns first so "under ₹300" is never reclassified as inclusive.
+  collect(STRICT_LT_PREFIX, "lt");
+  collect(STRICT_LT_HINGLISH, "lt");
+  collect(INCLUSIVE_LTE_PREFIX, "lte");
+  collect(INCLUSIVE_LTE_HINGLISH, "lte");
+
+  return found;
+}
+
+/**
+ * Deterministically extracts the primary (strictest when multiple genuine
+ * monetary limits are stated) explicit budget constraint from user text.
  */
 export function extractExplicitBudgetFromText(
   text: string,
 ): NormalizedBudgetConstraint | null {
-  const input = text.trim();
-  if (!input) return null;
-
-  // Check strict (<) patterns FIRST so "under ₹300" never falls into inclusive matching.
-  for (const regex of [STRICT_LT_PREFIX, STRICT_LT_HINGLISH]) {
-    const match = regex.exec(input);
-    if (match && match[1]) {
-      const amount = parseNumericAmount(match[1], match[2]);
-      if (amount !== null) {
-        return {
-          amountInr: amount,
-          operator: "lt",
-          maxPriceInclusive: normalizeBudgetToInclusiveMax({
-            amount,
-            operator: "lt",
-          }),
-          normalized: true,
-          rawMatch: match[0].trim(),
-        };
-      }
-    }
-  }
-
-  for (const regex of [INCLUSIVE_LTE_PREFIX, INCLUSIVE_LTE_HINGLISH]) {
-    const match = regex.exec(input);
-    if (match && match[1]) {
-      const amount = parseNumericAmount(match[1], match[2]);
-      if (amount !== null) {
-        return {
-          amountInr: amount,
-          operator: "lte",
-          maxPriceInclusive: normalizeBudgetToInclusiveMax({
-            amount,
-            operator: "lte",
-          }),
-          normalized: true,
-          rawMatch: match[0].trim(),
-        };
-      }
-    }
-  }
-
-  return null;
+  const all = extractAllExplicitBudgetsFromText(text);
+  if (all.length === 0) return null;
+  if (all.length === 1) return all[0]!;
+  return all.reduce((strictest, cur) =>
+    cur.maxPriceInclusive < strictest.maxPriceInclusive ? cur : strictest,
+  );
 }
 
 /**
- * Reconciles an LLM-proposed max_price against any unambiguous monetary expression
- * in the original user message. Always prefers the stricter valid constraint and
- * prevents double subtraction.
+ * Reconciles an LLM-proposed budget against explicit monetary expressions in
+ * the user's message.
+ *
+ * Critical Phase 6B fix:
+ * - When user text contains one (or more) unambiguous explicit monetary
+ *   constraints, ALWAYS use the grounded user-text constraint rather than an
+ *   unsupported LLM-generated amount (e.g. prevents LLM hallucinating
+ *   `{ amount: 29, operator: "lt" }` -> `28` or `{ amount: 3 }` from overriding
+ *   `"under 300 rupees"` -> `299`).
+ * - Saved profile budgets, existing conversation constraints, and approvals
+ *   are enforced independently afterward in `constraints.ts` / `cart-service.ts`.
  */
 export function reconcileMaxPriceWithUserText(params: {
   userMessage: string;
   llmBudget?: { amount: number; operator: BudgetOperator } | null;
   llmMaxPrice?: number | null;
 }): NormalizedBudgetConstraint | null {
-  const fromText = extractExplicitBudgetFromText(params.userMessage);
+  const explicitBudgets = extractAllExplicitBudgetsFromText(params.userMessage);
+  if (explicitBudgets.length > 0) {
+    // Prefer the strictest grounded monetary constraint directly from user text.
+    // Never let an unsupported LLM amount override it for the same turn/scope.
+    return explicitBudgets.reduce((strictest, cur) =>
+      cur.maxPriceInclusive < strictest.maxPriceInclusive ? cur : strictest,
+    );
+  }
 
-  let fromLlm: NormalizedBudgetConstraint | null = null;
+  // No explicit monetary expression in user text: accept LLM budget only if
+  // it does NOT echo (or off-by-one/off-by-two reduce) a stated duration number
+  // when there is no monetary cue anywhere in the message.
+  const durationNums = extractDurationNumbersFromText(params.userMessage);
+  const hasMoneyCue = MONETARY_CONTEXT_RE.test(params.userMessage);
+
+  const isSuspectDurationEcho = (amt: number): boolean => {
+    if (hasMoneyCue || durationNums.size === 0) return false;
+    for (const d of durationNums) {
+      if (amt === d || amt === d - 1 || amt === d - 2) return true;
+    }
+    return false;
+  };
+
   if (params.llmBudget && params.llmBudget.amount > 0) {
-    fromLlm = {
-      amountInr: Math.round(params.llmBudget.amount),
+    const roundedAmt = Math.round(params.llmBudget.amount);
+    if (isSuspectDurationEcho(roundedAmt)) return null;
+    return {
+      amountInr: roundedAmt,
       operator: params.llmBudget.operator,
       maxPriceInclusive: normalizeBudgetToInclusiveMax({
-        amount: params.llmBudget.amount,
+        amount: roundedAmt,
         operator: params.llmBudget.operator,
       }),
       normalized: true,
-      rawMatch: `llm:${params.llmBudget.operator}:${params.llmBudget.amount}`,
+      rawMatch: `llm:${params.llmBudget.operator}:${roundedAmt}`,
     };
-  } else if (
+  }
+
+  if (
     params.llmMaxPrice !== undefined &&
     params.llmMaxPrice !== null &&
     params.llmMaxPrice > 0
   ) {
-    fromLlm = {
-      amountInr: Math.round(params.llmMaxPrice),
+    const roundedMax = Math.round(params.llmMaxPrice);
+    if (isSuspectDurationEcho(roundedMax)) return null;
+    return {
+      amountInr: roundedMax,
       operator: "lte",
-      maxPriceInclusive: Math.round(params.llmMaxPrice),
+      maxPriceInclusive: roundedMax,
       normalized: true,
-      rawMatch: `llm:max_price:${params.llmMaxPrice}`,
+      rawMatch: `llm:max_price:${roundedMax}`,
     };
   }
 
-  if (fromText && fromLlm) {
-    // If LLM contradicted explicit strict text (e.g. text "under 300" -> 299 vs LLM 300),
-    // the stricter explicit user constraint MUST win.
-    return fromText.maxPriceInclusive <= fromLlm.maxPriceInclusive
-      ? fromText
-      : fromLlm;
-  }
-
-  return fromText ?? fromLlm;
+  return null;
 }
 
 const NON_LITERAL_SEARCH_STOPWORDS = new Set([
@@ -165,6 +264,7 @@ const NON_LITERAL_SEARCH_STOPWORDS = new Set([
   "mild",
   "hot",
   "teekha",
+  "tikha",
   "veg",
   "vegetarian",
   "nonveg",
@@ -205,6 +305,10 @@ const NON_LITERAL_SEARCH_STOPWORDS = new Set([
   "breakfast",
   "brunch",
   "supper",
+  "afternoon",
+  "evening",
+  "morning",
+  "night",
   "something",
   "anything",
   "kuch",
@@ -214,31 +318,116 @@ const NON_LITERAL_SEARCH_STOPWORDS = new Set([
   "item",
   "items",
   "please",
+  "pls",
+  "plz",
   "dikhao",
   "batao",
   "chahiye",
   "order",
   "find",
   "show",
+  "give",
+  "display",
+  "suggest",
+  "recommend",
+  "available",
   "under",
   "below",
   "within",
   "without",
+  "arriving",
+  "arrives",
+  "arrive",
+  "delivery",
+  "deliver",
+  "delivered",
+  "rupee",
+  "rupees",
+  "rs",
+  "inr",
+  "minute",
+  "minutes",
+  "min",
+  "mins",
+  "hour",
+  "hours",
+  "hr",
+  "hrs",
+  "bhai",
+  "yaar",
+  "dost",
+  "bilkul",
+  "nahi",
+  "nahin",
+  "mat",
+  "ke",
+  "andar",
+  "tak",
+  "mein",
+  "se",
+  "kam",
+  "wala",
+  "wali",
+  "pehla",
+  "pehle",
+  "kar",
+  "karo",
+  "peanut",
+  "peanuts",
+  "groundnut",
+  "groundnuts",
+  "moongfali",
+  "allergic",
+  "allergy",
+  "allergies",
+  "free",
   "no",
+  "not",
   "a",
   "an",
   "the",
   "for",
   "me",
+  "my",
+  "i",
+  "im",
+  "i'm",
+  "am",
+  "is",
+  "are",
+  "that",
+  "this",
+  "in",
+  "on",
+  "of",
+  "to",
+  "with",
+  "and",
+  "or",
   "some",
+  "all",
+  "any",
+  "both",
+  "can",
+  "eat",
+  "want",
+  "need",
+  "get",
+  "craving",
+  "near",
+  "nearby",
+  "open",
+  "now",
+  "today",
+  "tonight",
+  "restaurant",
+  "restaurants",
 ]);
 
 /**
  * Strips non-literal filter adjectives/stop-words that LLMs sometimes leak into
- * `query` or `dish_name` (e.g., "spicy", "vegetarian", "food", "kuch spicy"),
- * which would otherwise break substring matching against dish/restaurant names.
- * Preserves literal dish, ingredient, cuisine, and restaurant names (e.g.,
- * "Spice House 7", "chicken biryani", "paneer tikka").
+ * `query` or `dish_name` while preserving genuine dish, ingredient, cuisine, and
+ * restaurant names.
  */
 export function sanitizeFreeTextSearchQuery(
   rawQuery?: string | null,
@@ -248,22 +437,19 @@ export function sanitizeFreeTextSearchQuery(
     .trim()
     .split(/\s+/)
     .filter((token) => {
-      const bare = token.toLowerCase().replace(/^[^a-z0-9-]+|[^a-z0-9-]+$/g, "");
-      return bare.length > 0 && !NON_LITERAL_SEARCH_STOPWORDS.has(bare);
+      const bare = token.toLowerCase().replace(/^[^a-z0-9'-]+|[^a-z0-9'-]+$/g, "");
+      if (bare.length === 0) return false;
+      return !NON_LITERAL_SEARCH_STOPWORDS.has(bare);
     })
     .join(" ")
     .trim();
 
-  return cleaned.length > 0 ? cleaned : undefined;
+  if (!cleaned || /^\d+(?:\s+\d+)*$/.test(cleaned)) return undefined;
+  return cleaned;
 }
 
 export type BudgetScope = "total" | "per_item" | "per_person" | "ambiguous";
 
-/**
- * Distinguishes whether a monetary limit applies to the entire cart total,
- * each individual item, or per person. Defaults to `"total"` so singular
- * requests like "under ₹300" ALWAYS protect the complete cart total.
- */
 export function detectBudgetScope(text: string): BudgetScope {
   const lower = text.toLowerCase();
   if (/\b(per\s+person|per\s+head|a\s+head|each\s+person|for\s+each\s+person)\b/.test(lower)) {
@@ -319,10 +505,68 @@ const ALLERGEN_EXTRACTION_PATTERNS: Array<{
 const SAFETY_EXCLUSION_CONTEXT =
   /\b(?:no|without|avoid|exclude|skip|free|allergic|allergy|allergies|intolerant|cannot\s+eat|can't\s+eat|don't\s+eat|dont\s+eat|nahi|nahin|bilkul\s+nahi|mat)\b|नहीं|बिल्कुल\s+नहीं|एलर्जी|बिना|मत/i;
 
+const PREFIX_NEGATION_RE =
+  /\b(?:no|not|without|avoid|exclude|skip|allergic\s+to|allergy\s+to|allergies\s+to|intolerant\s+to|cannot\s+eat|can't\s+eat|don't\s+eat|dont\s+eat|free\s+of|bina)\b|बिना/i;
+
+const SUFFIX_NEGATION_RE =
+  /(?:\b(?:bilkul\s+nahi(?:\s+chahiye)?|nahi\s+chahiye|nahin\s+chahiye|nahi|nahin|mat(?:\s+daalna)?|allergy(?:\s+hai)?|allergies(?:\s+hain)?|se\s+allergy(?:\s+hai)?|ke\s+bina|na\s+ho)\b|बिल्कुल\s+नहीं(?:\s+चाहिए)?|नहीं\s+चाहिए|नहीं|से\s+एलर्जी(?:\s+है)?|एलर्जी(?:\s+है)?|के\s+बिना|मत)/i;
+
+const HYPHEN_FREE_ALLERGEN_PATTERNS: Array<{
+  allergen: import("@/lib/config/constants").KnownAllergen;
+  regex: RegExp;
+}> = [
+  { allergen: "peanut", regex: /\b(?:peanuts?|groundnuts?|moongfali)[-\s]+free\b/i },
+  { allergen: "tree_nut", regex: /\b(?:tree\s+nuts?|nuts?|almonds?|cashews?)[-\s]+free\b/i },
+  { allergen: "dairy", regex: /\b(?:dairy|milk|lactose)[-\s]+free\b/i },
+  { allergen: "soy", regex: /\b(?:soy|soya)[-\s]+free\b/i },
+  { allergen: "egg", regex: /\b(?:eggs?)[-\s]+free\b/i },
+  { allergen: "gluten", regex: /\b(?:gluten|wheat)[-\s]+free\b/i },
+  { allergen: "shellfish", regex: /\b(?:shellfish|prawns?|shrimps?)[-\s]+free\b/i },
+];
+
+const POSITIVE_DESIRE_PREFIX_RE =
+  /\b(?:i\s+want|i'd\s+like|i\s+would\s+like|give\s+me|order|find\s+me|show\s+me|get\s+me|craving|have)\b/i;
+
+/**
+ * Returns true ONLY if the given allergen is actually referenced in the user's
+ * message (prevents LLM schema-enum hallucinations from silently poisoning
+ * `Conversation.activeConstraints.excludedAllergens`).
+ */
+export function isAllergenGroundedInText(
+  allergen: import("@/lib/config/constants").KnownAllergen,
+  text: string,
+): boolean {
+  if (!text.trim()) return false;
+  return ALLERGEN_EXTRACTION_PATTERNS.some(
+    (entry) => entry.allergen === allergen && entry.regex.test(text),
+  );
+}
+
+function addAllergensFromSpan(
+  span: string,
+  target: Set<import("@/lib/config/constants").KnownAllergen>,
+) {
+  for (const entry of ALLERGEN_EXTRACTION_PATTERNS) {
+    if (entry.regex.test(span)) {
+      target.add(entry.allergen);
+    }
+  }
+}
+
 /**
  * Deterministically extracts explicitly stated allergen exclusions from user text
- * (English & Hinglish), even when the allergen is NOT in the permanent profile
- * and even if the LLM omits it on a turn.
+ * (English, Hinglish, and Hindi Devanagari), including shared prefix/suffix
+ * negation across coordinated lists such as:
+ *   - "peanuts, dairy bilkul nahi" -> ["peanut", "dairy"]
+ *   - "peanuts, dairy aur soy nahi chahiye" -> ["peanut", "dairy", "soy"]
+ *   - "No peanuts, dairy or gluten" -> ["peanut", "dairy", "gluten"]
+ *   - "मूंगफली, दूध से एलर्जी है।" -> ["peanut", "dairy"]
+ *   - "मूंगफली, दूध और सोया बिल्कुल नहीं।" -> ["peanut", "dairy", "soy"]
+ *   - "Peanut-free and dairy-free" -> ["peanut", "dairy"]
+ * While protecting mixed positive requests:
+ *   - "I want paneer, but no peanuts." -> ["peanut"]
+ *   - "Chicken curry please, no dairy." -> ["dairy"]
+ *   - "I want milk, but I am allergic to peanuts." -> ["peanut"]
  */
 export function extractExplicitAllergensFromText(
   text: string,
@@ -331,31 +575,45 @@ export function extractExplicitAllergensFromText(
   if (!input || !SAFETY_EXCLUSION_CONTEXT.test(input)) return [];
 
   const found = new Set<import("@/lib/config/constants").KnownAllergen>();
-  // Split into clauses so "chicken curry, no peanuts" captures peanut without false positives.
-  const clauses = input.split(/[,;.!?]|\bbut\b|\band\b/i);
-  for (const clause of clauses) {
-    const c = clause.trim();
-    if (!c) continue;
-    // Also handle "peanut-free", "dairy free", "gluten-free" directly inside clause.
-    const isNegativeClause =
-      SAFETY_EXCLUSION_CONTEXT.test(c) || /-free\b|\bfree\b/i.test(c);
-    if (!isNegativeClause) continue;
-    for (const entry of ALLERGEN_EXTRACTION_PATTERNS) {
-      if (entry.regex.test(c)) {
-        found.add(entry.allergen);
-      }
+
+  // 1. Direct "<allergen>-free" / "<allergen> free" phrases anywhere in text.
+  for (const entry of HYPHEN_FREE_ALLERGEN_PATTERNS) {
+    if (entry.regex.test(input)) {
+      found.add(entry.allergen);
     }
   }
 
-  // Fallback for multi-allergen lists after a single negation: "no peanuts, dairy or soy"
-  const listMatch =
-    /\b(?:no|without|avoid|exclude|allergic\s+to|allergy\s+to)\s+(.+)$/i.exec(input);
-  if (listMatch && listMatch[1]) {
-    const tail = listMatch[1];
-    for (const entry of ALLERGEN_EXTRACTION_PATTERNS) {
-      if (entry.regex.test(tail)) {
-        found.add(entry.allergen);
+  // 2. Split on strong clause boundaries (sentence enders, semicolons, contrast
+  //    words like "but"/"however"/"लेकिन", or comma followed directly by a new
+  //    prefix negation like ", no dairy" / ", without egg" / ", bina peanut").
+  //    Notice we do NOT blindly split coordinated lists like "peanuts, dairy bilkul nahi"!
+  const clauses = input.split(
+    /(?:[.!?;।]+|\b(?:but|however|except|lekin|par|magar)\b|लेकिन|मगर|,\s*(?=(?:no|not|without|avoid|exclude|skip|allergic|allergy|i\s+am\s+allergic|i'm\s+allergic|bina|mat|nahi)\b|बिना|मत|नहीं|मुझे))/i,
+  );
+
+  for (const rawClause of clauses) {
+    const clause = rawClause.trim();
+    if (!clause) continue;
+
+    // 2a. Prefix negation: capture coordinated allergen tail AFTER cue.
+    const prefixMatch = PREFIX_NEGATION_RE.exec(clause);
+    if (prefixMatch) {
+      const tail = clause.slice(prefixMatch.index + prefixMatch[0].length);
+      addAllergensFromSpan(tail, found);
+    }
+
+    // 2b. Suffix negation: capture coordinated allergen list BEFORE cue,
+    //     stopping after any contrasting positive request verb if present.
+    const suffixMatch = SUFFIX_NEGATION_RE.exec(clause);
+    if (suffixMatch) {
+      let head = clause.slice(0, suffixMatch.index).trim();
+      // If a single clause has e.g. "I want paneer, peanuts bilkul nahi",
+      // check whether a comma separates a positive food desire from the negated list.
+      if (POSITIVE_DESIRE_PREFIX_RE.test(head) && head.includes(",")) {
+        const lastCommaIdx = head.lastIndexOf(",");
+        head = head.slice(lastCommaIdx + 1).trim();
       }
+      addAllergensFromSpan(head, found);
     }
   }
 
@@ -387,9 +645,6 @@ export function extractExplicitDietFromText(
   return null;
 }
 
-/**
- * True when a user message states a new dietary or allergen safety restriction.
- */
 export function hasNewSafetyRestriction(text: string): boolean {
   return (
     extractExplicitAllergensFromText(text).length > 0 ||
@@ -397,9 +652,6 @@ export function hasNewSafetyRestriction(text: string): boolean {
   );
 }
 
-/**
- * Deterministic check for explicit spice intent when Gemini omits `min_spice`.
- */
 export function extractExplicitSpiceFromText(
   text: string,
 ): { minSpice?: number; maxSpice?: number } {
@@ -416,15 +668,31 @@ export function extractExplicitSpiceFromText(
   return {};
 }
 
-/**
- * Deterministic check for explicit delivery ETA ceiling (e.g. "within 30 minutes").
- */
 export function extractExplicitEtaFromText(text: string): number | null {
-  const match =
-    /\b(?:within|under|in|less\s+than|max(?:imum)?)\s+(\d{1,3})\s*(?:min|mins|minute|minutes)\b/i.exec(
-      text,
-    );
-  if (!match || !match[1]) return null;
-  const mins = Number(match[1]);
-  return Number.isInteger(mins) && mins > 0 && mins <= 300 ? mins : null;
+  const patterns = [
+    /\b(?:within|under|in|less\s+than|max(?:imum)?)\s+(\d{1,3})\s*(?:min|mins|minute|minutes)\b/i,
+    /\b(\d{1,3})\s*(?:min|mins|minute|minutes)\s*(?:ke\s+andar|mein|me|tak|max|or\s+less)\b/i,
+    /(\d{1,3})\s*मिनट\s*(?:के\s+अंदर|में|तक)/,
+  ];
+  for (const re of patterns) {
+    const match = re.exec(text);
+    if (match && match[1]) {
+      const mins = Number(match[1]);
+      if (Number.isInteger(mins) && mins > 0 && mins <= 300) {
+        return mins;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Reliable check for whether a user message is actually Hinglish or Hindi
+ * Devanagari (prevents plain English requests from receiving a Hinglish footer).
+ */
+export function isUserMessageHinglish(text: string): boolean {
+  if (/[\u0900-\u097F]/.test(text)) return true;
+  return /\b(bhai|yaar|dost|dikhao|kuch|khana|andar|pehle|pehla|pahla|pahela|dusra|doosra|teesra|tisra|wala|wali|chahiye|nahi|nahin|bilkul|karo|batao|mera|meri|mere|kaha|kaise|kitna|isko|rehne|mat|bina|se\s+kam|ke\s+andar|ke\s+neeche|mein|tak|aur|sasta|teekha|tikha|fika)\b/i.test(
+    text,
+  );
 }

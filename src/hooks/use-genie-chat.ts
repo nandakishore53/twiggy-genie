@@ -356,7 +356,7 @@ export function useGenieChat(params: {
                     ...m,
                     content:
                       m.content ||
-                      "Generation stopped. Refreshing your cart to confirm current state.",
+                      "Stream stopped. Checking your cart to confirm current state — if you were confirming an order, please check Orders before retrying.",
                     streaming: false,
                   }
                 : m,
@@ -364,14 +364,16 @@ export function useGenieChat(params: {
           );
           return false;
         }
-        setError("Couldn't complete that request. Your cart has been checked.");
+        setError(
+          "This request was interrupted before finishing. Refreshing your cart and checking status — please verify before retrying.",
+        );
         setMessages((prev) =>
           prev.map((m) =>
             m.id === assistantTempId
               ? {
                   ...m,
                   content:
-                    "I couldn't complete that request right now. Please try again.",
+                    "I couldn't confirm whether that request finished. Please check your cart and Orders before trying again — I won't place a duplicate order automatically.",
                   streaming: false,
                   failed: true,
                 }
