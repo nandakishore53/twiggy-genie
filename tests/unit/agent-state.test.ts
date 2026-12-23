@@ -51,6 +51,10 @@ describe("Conservative consent classifier (unit)", () => {
       "place the order",
       "go ahead.",
       "proceed",
+      "yes, confirm my order",
+      "yes, I confirm the high-value order",
+      "confirm order",
+      "haan confirm kardo",
       "haan",
       "theek hai",
     ]) {

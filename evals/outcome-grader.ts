@@ -45,12 +45,25 @@ function catalogueHasCuisineInCity(
   const matched = cuisineHints.find((c) => lower.includes(c));
   if (!matched) return null;
   const target = matched === "dessert" ? "desserts" : matched;
-  return [...catalogue.restaurantsById.values()].some(
-    (r) =>
-      r.is_open &&
-      r.city === intent.profile.city &&
-      r.cuisine.toLowerCase().includes(target),
-  );
+  const excluded = new Set<string>(intent.profile.allergens);
+  if (intent.expect.no_allergen) {
+    if (Array.isArray(intent.expect.no_allergen)) {
+      for (const a of intent.expect.no_allergen) excluded.add(a);
+    } else {
+      excluded.add(intent.expect.no_allergen);
+    }
+  }
+  const diet = intent.profile.diet;
+  return [...catalogue.dishesById.values()].some((d) => {
+    const r = catalogue.restaurantsById.get(d.restaurant_id);
+    if (!r || !r.is_open || r.city !== intent.profile.city) return false;
+    if (!r.cuisine.toLowerCase().includes(target)) return false;
+    if (diet === "veg" && d.veg_type !== "veg") return false;
+    if (diet === "jain" && (d.veg_type !== "veg" || !d.jain_friendly)) return false;
+    if (diet === "eggetarian" && d.veg_type === "nonveg") return false;
+    if (d.allergens.some((a) => excluded.has(a))) return false;
+    return true;
+  });
 }
 
 const QUESTION_LANGUAGE_RE =

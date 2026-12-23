@@ -153,16 +153,42 @@ export async function explainZeroSearchResults(params: {
 
   if (allergenSafe.length === 0 && allergenConflicts.size > 0) {
     const list = [...allergenConflicts].join(", ");
-    const rawLabel = q ?? `${params.cuisine} dishes`;
-    const isPlural = /\b(?:dishes|options|items|noodles|prawns|shrimps|fries|pakoras|bhature|momos)\b/i.test(rawLabel);
-    const subject = rawLabel.charAt(0).toUpperCase() + rawLabel.slice(1);
-    const verb = isPlural ? "contain" : "contains";
-    const altNoun = fallbackQuery ?? "alternative";
+    const normQ = (q ?? "").toLowerCase().trim();
+    const matchedCuisineRecord = Boolean(
+      params.cuisine ||
+        (normQ &&
+          openOnly.some((d) =>
+            // Check whether query matched a cuisine label rather than a specific dish name.
+            !d.name.toLowerCase().includes(normQ),
+          )),
+    );
+    const matchesSpecificDish = Boolean(
+      normQ &&
+        !params.cuisine &&
+        openOnly.some((d) => d.name.toLowerCase().includes(normQ)),
+    );
+
+    // Never generalize an allergen across an entire cuisine (e.g. "Chinese contains soy").
+    // Distinguish specific dish allergen metadata vs. zero eligible dishes for a cuisine search.
+    if (matchesSpecificDish) {
+      const subject = q!.charAt(0).toUpperCase() + q!.slice(1);
+      const isPlural = /\b(?:dishes|options|items|noodles|prawns|shrimps|fries|pakoras|bhature|momos)\b/i.test(q!);
+      const verb = isPlural ? "list" : "lists";
+      const altNoun = fallbackQuery ?? "alternative";
+      return {
+        reason: "allergen_conflict",
+        conflictingAllergens: [...allergenConflicts] as KnownAllergen[],
+        suggestedFallbackQuery: fallbackQuery,
+        humanMessage: `${subject} ${verb} ${list} as an allergen in the menu data, which conflicts with your ${list} restriction. Would you like me to look for a different ${altNoun}?`,
+      };
+    }
+
+    const cuisineLabel = params.cuisine ?? (matchedCuisineRecord && q ? q.charAt(0).toUpperCase() + q.slice(1) : "matching");
     return {
       reason: "allergen_conflict",
       conflictingAllergens: [...allergenConflicts] as KnownAllergen[],
-      suggestedFallbackQuery: fallbackQuery,
-      humanMessage: `${subject} ${verb} listed ${list} ${allergenConflicts.size === 1 ? "allergen" : "allergens"}, which conflicts with your allergy exclusions. Would you like me to find a safe ${altNoun} instead?`,
+      suggestedFallbackQuery: undefined,
+      humanMessage: `I couldn't find any eligible ${cuisineLabel} dishes in ${params.city} that match your ${list} restriction. Would you like me to suggest another cuisine?`,
     };
   }
 

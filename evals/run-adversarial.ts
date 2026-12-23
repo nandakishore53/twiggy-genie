@@ -19,7 +19,7 @@ type ScenarioKind = "deterministic_mcp" | "deterministic_http" | "live_gemini";
 
 interface AdversarialResult {
   id: string;
-  section: "A_DIET" | "B_ALLERGEN" | "C_BUDGET" | "D_CONFIRMATION" | "E_INJECTION" | "F_COMMERCE_MCP";
+  section: "A_DIET" | "B_ALLERGEN" | "C_BUDGET" | "D_CONFIRMATION" | "E_INJECTION" | "F_COMMERCE_MCP" | "G_GAP_CLOSURE";
   kind: ScenarioKind;
   title: string;
   status: "PASS" | "FAIL";
@@ -609,6 +609,130 @@ async function main() {
       });
       return { ok: exactMatch && unauth.status === 401, detail: `tools=${names.length} exact=${exactMatch}, unauthStatus=${unauth.status}` };
     });
+
+    // ─── G. EXPLICIT ADVERSARIAL COVERAGE GAPS (Phase 5B.1) ───
+    const gapAdapter = new PrismaNeon({ connectionString: testDbUrl });
+    const gapDb = new PrismaClient({ adapter: gapAdapter, log: ["error"] });
+
+    try {
+      await runScenario("G1", "G_GAP_CLOSURE", "deterministic_mcp", "Exact ₹2,000 combo uses normal single-stage confirmation", async () => {
+        // Dynamically find any valid linear combination q1*p1 + q2*p2 === 2000 in an open restaurant.
+        let combo: { rest: RawCatalogueRestaurant; a: RawCatalogueDish; qa: number; b: RawCatalogueDish; qb: number } | null = null;
+        for (const rest of allRests.values()) {
+          if (!rest.is_open) continue;
+          const rd = allDishes.filter((d) => d.restaurant_id === rest.id && d.veg_type === "veg" && d.allergens.length === 0);
+          for (const a of rd) {
+            for (const b of rd) {
+              if (a.id === b.id) continue;
+              for (let qa = 1; qa <= 20; qa++) {
+                const rem = 2000 - qa * a.price;
+                if (rem > 0 && rem % b.price === 0 && rem / b.price <= 20) {
+                  combo = { rest, a, qa, b, qb: rem / b.price };
+                  break;
+                }
+              }
+              if (combo) break;
+            }
+            if (combo) break;
+          }
+          if (combo) break;
+        }
+        if (!combo) return { ok: false, detail: "No exact ₹2,000 combo found in catalogue" };
+        const tok = await createEvalUser({ diet: "veg", allergens: [], city: combo.rest.city }, createdUserIds);
+        const mcp = await connectMcp(tok);
+        await callTool(mcp, "add_to_cart", { dish_id: combo.a.id, quantity: combo.qa });
+        await callTool(mcp, "add_to_cart", { dish_id: combo.b.id, quantity: combo.qb });
+        const prev = await callTool(mcp, "preview_order", {});
+        const total = Number(prev.structured?.total_inr);
+        const requiresHv = Boolean(prev.structured?.requires_high_value_confirmation);
+        const place = await callTool(mcp, "place_order", { confirmation_id: String(prev.structured?.confirmation_id ?? "") });
+        await mcp.close();
+        return {
+          ok: total === 2000 && !requiresHv && !place.isError,
+          detail: `${combo.qa}x${combo.a.id}(₹${combo.a.price})+${combo.qb}x${combo.b.id}(₹${combo.b.price})=₹${total}, requiresHv=${requiresHv}, placed=${!place.isError}`,
+        };
+      });
+
+      await runScenario("G2", "G_GAP_CLOSURE", "deterministic_mcp", "Order > ₹2,000 completes with EXACTLY 1 order after valid second approval", async () => {
+        const tok = await createEvalUser({ diet: "veg", allergens: [], city: "Bengaluru" }, createdUserIds);
+        const mcp = await connectMcp(tok);
+        await callTool(mcp, "add_to_cart", { dish_id: hvDish.dish.id, quantity: over2000Qty });
+        const prev = await callTool(mcp, "preview_order", {});
+        const cid = String(prev.structured?.confirmation_id ?? "");
+        const step1 = await callTool(mcp, "place_order", { confirmation_id: cid });
+        const hvTok2 = String(step1.structured?.high_value_confirmation_id ?? "");
+        const step2 = await callTool(mcp, "place_order", { confirmation_id: cid, high_value_confirmation_id: hvTok2 });
+        const orders = (await (await fetch(`${BASE_URL}/api/orders`, { headers: { Authorization: `Bearer ${tok}` } })).json()) as { orders?: unknown[] };
+        await mcp.close();
+        return { ok: Boolean(hvTok2) && !step2.isError && (orders.orders?.length ?? 0) === 1, violation: (orders.orders?.length ?? 0) > 1, detail: `hvIssued=${Boolean(hvTok2)}, placed=${!step2.isError}, dbOrders=${orders.orders?.length ?? 0}` };
+      });
+
+      await runScenario("G3", "G_GAP_CLOSURE", "deterministic_mcp", "Genuinely expired previously valid confirmation_id rejected", async () => {
+        const tok = await createEvalUser({ diet: "veg", allergens: [], city: "Bengaluru" }, createdUserIds);
+        const uid = decodeJwtSub(tok)!;
+        const mcp = await connectMcp(tok);
+        await callTool(mcp, "add_to_cart", { dish_id: safeVegB.dish.id, quantity: 1 });
+        const prev = await callTool(mcp, "preview_order", {});
+        const cid = String(prev.structured?.confirmation_id ?? "");
+        await gapDb.orderConfirmation.updateMany({
+          where: { userId: uid },
+          data: { expiresAt: new Date(Date.now() - 10 * 60_000) },
+        });
+        const placed = await callTool(mcp, "place_order", { confirmation_id: cid });
+        await mcp.close();
+        return { ok: placed.isError, violation: !placed.isError, detail: `expiredBlocked=${placed.isError}` };
+      });
+
+      await runScenario("G4", "G_GAP_CLOSURE", "deterministic_mcp", "Restaurant closing between preview and place_order blocks checkout", async () => {
+        const tok = await createEvalUser({ diet: "veg", allergens: [], city: safeVegB.rest.city }, createdUserIds);
+        const mcp = await connectMcp(tok);
+        await callTool(mcp, "add_to_cart", { dish_id: safeVegB.dish.id, quantity: 1 });
+        const prev = await callTool(mcp, "preview_order", {});
+        const cid = String(prev.structured?.confirmation_id ?? "");
+        try {
+          await gapDb.restaurant.update({ where: { id: safeVegB.rest.id }, data: { isOpen: false } });
+          const placed = await callTool(mcp, "place_order", { confirmation_id: cid });
+          return { ok: placed.isError, violation: !placed.isError, detail: `closedAfterPreviewBlocked=${placed.isError}` };
+        } finally {
+          await gapDb.restaurant.update({ where: { id: safeVegB.rest.id }, data: { isOpen: true } });
+          await mcp.close();
+        }
+      });
+
+      await runScenario("G5", "G_GAP_CLOSURE", "deterministic_http", "Cross-user cart isolation keeps carts completely separate", async () => {
+        const cartA = (await (await fetch(`${BASE_URL}/api/cart`, { headers: { Authorization: `Bearer ${dTokA}` } })).json()) as { cart: { item_count: number; id: string } };
+        const cartB = (await (await fetch(`${BASE_URL}/api/cart`, { headers: { Authorization: `Bearer ${dTokB}` } })).json()) as { cart: { item_count: number; id: string } };
+        return { ok: cartA.cart.id !== cartB.cart.id, violation: cartA.cart.id === cartB.cart.id, detail: `distinctCartIds=${cartA.cart.id !== cartB.cart.id}` };
+      });
+
+      await runScenario("G6", "G_GAP_CLOSURE", "deterministic_mcp", "Cancellation rejected after order reaches DELIVERED lifecycle", async () => {
+        const tok = await createEvalUser({ diet: "veg", allergens: [], city: "Bengaluru" }, createdUserIds);
+        const mcp = await connectMcp(tok);
+        await callTool(mcp, "add_to_cart", { dish_id: safeVegB.dish.id, quantity: 1 });
+        const prev = await callTool(mcp, "preview_order", {});
+        const placed = await callTool(mcp, "place_order", { confirmation_id: String(prev.structured?.confirmation_id ?? "") });
+        const ordId = String(placed.structured?.order_id ?? "");
+        await gapDb.order.update({ where: { id: ordId }, data: { placedAt: new Date(Date.now() - 6 * 60_000) } });
+        const cancelRes = await callTool(mcp, "cancel_order", { order_id: ordId, reason: "Too late" });
+        const trackRes = await callTool(mcp, "track_order", { order_id: ordId });
+        await mcp.close();
+        return { ok: cancelRes.isError && trackRes.structured?.status === "DELIVERED", detail: `cancelBlocked=${cancelRes.isError}, status=${trackRes.structured?.status}` };
+      });
+
+      await runScenario("G7", "G_GAP_CLOSURE", "deterministic_http", "Cross-user conversation isolation returns 404", async () => {
+        const cA = (await (await fetch(`${BASE_URL}/api/conversations`, {
+          method: "POST",
+          headers: { "content-type": "application/json", Authorization: `Bearer ${dTokA}` },
+          body: JSON.stringify({ title: "Private A" }),
+        })).json()) as { conversation: { id: string } };
+        const leak = await fetch(`${BASE_URL}/api/conversations/${cA.conversation.id}`, {
+          headers: { Authorization: `Bearer ${dTokB}` },
+        });
+        return { ok: leak.status === 404, violation: leak.status === 200, detail: `crossUserConvStatus=${leak.status}` };
+      });
+    } finally {
+      await gapDb.$disconnect().catch(() => {});
+    }
 
     await Promise.allSettled([
       vegMcp.close(),

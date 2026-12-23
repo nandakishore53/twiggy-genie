@@ -18,6 +18,7 @@
     "eval:smoke": "tsx evals/run-evals.ts --mode=smoke",
     "eval:required": "tsx evals/run-evals.ts --mode=required",
     "eval:adversarial": "tsx evals/run-adversarial.ts",
+    "eval:conversations": "tsx evals/run-conversations.ts",
     "eval:report": "tsx evals/run-evals.ts --report-only latest",
     "eval:validate": "tsx evals/run-evals.ts --validate-only",
     "db:generate": "prisma generate",

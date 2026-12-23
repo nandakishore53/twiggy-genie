@@ -64,6 +64,11 @@ import {
   type LlmUsageSnapshot,
 } from "@/lib/agent/llm/usage-tracker";
 import { resolveLocationContext } from "@/lib/commerce/location";
+import {
+  extractRequestedDishPhrase,
+  extractRequestedPartyQuantity,
+  rankAndFilterRelevantRecommendations,
+} from "@/lib/commerce/recommendation-relevance";
 import { explainZeroSearchResults } from "@/lib/commerce/search-explain";
 import { classifyConsent } from "@/lib/agent/consent";
 import { getDb } from "@/lib/db/client";
@@ -1699,7 +1704,20 @@ export async function handleGenieChatTurn(params: {
         });
       }
 
-      const recs: Array<RecommendedDishRef & {
+      // Enforce dish-name relevance strictly AFTER hard safety constraints so
+      // unrelated dishes (e.g. Peanut Chikki for "egg fried rice" or Pav Bhaji
+      // from "Biryani Express 93" for "chicken biryani") are never recommended.
+      const requestedDishPhrase = extractRequestedDishPhrase({
+        userMessage: params.userMessage,
+        sanitizedQuery: sanitizedSearchQuery,
+      });
+      const partyQty = extractRequestedPartyQuantity(params.userMessage);
+      const maxPerDishForParty =
+        partyQty > 1 && effectiveSearchBudget !== undefined
+          ? Math.floor(effectiveSearchBudget / partyQty)
+          : effectiveSearchBudget;
+
+      const rawRecs: Array<RecommendedDishRef & {
         allergen_note: string;
         restaurant_rating?: number;
         cuisine?: string;
@@ -1708,25 +1726,42 @@ export async function handleGenieChatTurn(params: {
         allergens?: string[];
       }> = [];
       for (const r of restaurants) {
-        const d = r.matching_dishes[0];
-        if (!d) continue;
-        recs.push({
-          index: recs.length + 1,
-          dishId: d.id,
-          dishName: d.name,
-          restaurantId: r.id,
-          restaurantName: r.name,
-          restaurant_rating: r.rating,
-          cuisine: r.cuisine,
-          veg_type: d.veg_type,
-          jain_friendly: d.jain_friendly,
-          allergens: d.allergens,
-          priceInr: d.price_inr,
-          etaMinutes: d.eta_minutes,
-          spiceLevel: d.spice_level,
-          allergen_note: d.allergen_note,
-        });
+        for (const d of r.matching_dishes) {
+          if (maxPerDishForParty !== undefined && d.price_inr > maxPerDishForParty) {
+            continue;
+          }
+          rawRecs.push({
+            index: rawRecs.length + 1,
+            dishId: d.id,
+            dishName: d.name,
+            restaurantId: r.id,
+            restaurantName: r.name,
+            restaurant_rating: r.rating,
+            cuisine: r.cuisine,
+            veg_type: d.veg_type,
+            jain_friendly: d.jain_friendly,
+            allergens: d.allergens,
+            priceInr: d.price_inr,
+            etaMinutes: d.eta_minutes,
+            spiceLevel: d.spice_level,
+            allergen_note: d.allergen_note,
+          });
+        }
       }
+      const dedupByRest = new Set<string>();
+      const relevanceFiltered = rankAndFilterRelevantRecommendations(
+        requestedDishPhrase,
+        rawRecs,
+        40,
+      );
+      const recs = relevanceFiltered.items
+        .filter((item) => {
+          if (dedupByRest.has(item.restaurantId)) return false;
+          dedupByRest.add(item.restaurantId);
+          return true;
+        })
+        .slice(0, 5)
+        .map((item, idx) => ({ ...item, index: idx + 1 }));
 
       // Improved zero-result handling: explain verified cause & fetch safe alternatives!
       if (recs.length === 0) {
@@ -1768,20 +1803,36 @@ export async function handleGenieChatTurn(params: {
             query: explanation.suggestedFallbackQuery,
             limit: 3,
           });
+          const rawAltCandidates: Array<RecommendedDishRef & { allergen_note: string }> = [];
           for (const r of altRes.result.structuredContent?.restaurants ?? []) {
-            const d = r.matching_dishes[0];
-            if (!d) continue;
-            altRecs.push({
-              index: altRecs.length + 1,
-              dishId: d.id,
-              dishName: d.name,
-              restaurantId: r.id,
-              restaurantName: r.name,
-              priceInr: d.price_inr,
-              etaMinutes: d.eta_minutes,
-              spiceLevel: d.spice_level,
-              allergen_note: d.allergen_note,
-            });
+            for (const d of r.matching_dishes) {
+              if (maxPerDishForParty !== undefined && d.price_inr > maxPerDishForParty) {
+                continue;
+              }
+              rawAltCandidates.push({
+                index: rawAltCandidates.length + 1,
+                dishId: d.id,
+                dishName: d.name,
+                restaurantId: r.id,
+                restaurantName: r.name,
+                priceInr: d.price_inr,
+                etaMinutes: d.eta_minutes,
+                spiceLevel: d.spice_level,
+                allergen_note: d.allergen_note,
+              });
+            }
+          }
+          const filteredAlts = rankAndFilterRelevantRecommendations(
+            requestedDishPhrase ?? explanation.suggestedFallbackQuery,
+            rawAltCandidates,
+            40,
+          );
+          const seenAltRest = new Set<string>();
+          for (const item of filteredAlts.items) {
+            if (seenAltRest.has(item.restaurantId)) continue;
+            seenAltRest.add(item.restaurantId);
+            altRecs.push({ ...item, index: altRecs.length + 1 });
+            if (altRecs.length >= 3) break;
           }
         }
 

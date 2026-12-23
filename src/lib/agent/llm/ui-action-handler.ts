@@ -29,6 +29,7 @@ import {
   formatRestaurantSwitchPrompt,
 } from "@/lib/agent/response-mapper";
 import { executeMcpToolWithTrace } from "@/lib/agent/tool-executor";
+import { getDb } from "@/lib/db/client";
 import type { ChatTurnResponse } from "@/lib/agent/llm/chat-orchestrator";
 import { getConfiguredGeminiModelId } from "@/lib/agent/llm/gemini-provider";
 import type { StructuredAssistantPayload } from "@/lib/agent/llm/response-generator";
@@ -350,9 +351,19 @@ export async function handleGenieUiAction(params: {
               code === "BUDGET_EXCEEDED"
                 ? "AWAITING_BUDGET_APPROVAL"
                 : "AWAITING_RESTAURANT_SWITCH";
-            const dishName =
+            let dishName =
               memory.lastRecommendations?.find((r) => r.dishId === input.dishId)
-                ?.dishName ?? undefined;
+                ?.dishName ??
+              (memory.lastSelectedDishId === input.dishId
+                ? memory.lastSelectedDishName
+                : undefined);
+            if (!dishName && code === "BUDGET_EXCEEDED") {
+              const row = await getDb().dish.findUnique({
+                where: { id: input.dishId },
+                select: { name: true },
+              });
+              dishName = row?.name ?? undefined;
+            }
             const curBudget = Number(errPayload.current_budget_inr ?? 0);
             const strictUnderBudgetInr =
               curBudget > 0 && curBudget % 10 === 9 && curBudget + 1 >= 100

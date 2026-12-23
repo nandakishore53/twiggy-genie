@@ -1,15 +1,16 @@
 # Twiggy Genie — Architecture Overview
 
-> **Scope note:** This document describes both the **implemented Phase 1B–5B architecture** and the approved deployment roadmap. Each section clearly marks what is already built vs. planned. *(See [docs/EVALUATIONS.md](./docs/EVALUATIONS.md) for the Phase 5B M6 official 40-intent results, 45-scenario adversarial hidden-test suite, and latency analysis.)*
+> **Scope note:** This document describes the **implemented Phase 1B–5B.1 architecture** and pending deployment roadmap. *(See [docs/EVALUATIONS.md](./docs/EVALUATIONS.md) for official 40-intent, 52-scenario adversarial, and 14-scenario multi-turn conversational evaluation results.)*
 
 ## 1. Confirmed Architectural Principles
 
 1. **Single repository, strictly separated modules:** UI, REST routes, MCP server, AI orchestration, commerce services, guardrails, auth, database client, and validation live in dedicated directories under `src/lib/`.
-2. **Zero duplicated commerce logic:** *(Planned Phases 2–3)* REST handlers and MCP tools will both call the same shared services in `src/lib/commerce/`.
-3. **Genie uses the real MCP server:** *(Planned Phase 4)* Genie will connect via an authenticated MCP client to the actual `/mcp` Streamable HTTP endpoint.
+2. **Zero duplicated commerce logic:** REST handlers and MCP tools both call the same shared services in `src/lib/commerce/`.
+3. **Genie uses the real MCP server:** Genie connects via a request-scoped authenticated MCP client (`GenieMcpClient`) to the actual `/mcp` Streamable HTTP endpoint (lazy connect inside `callTool()`).
 4. **All critical state persisted in PostgreSQL:** Users, addresses, carts, active conversational constraints, confirmations, orders, conversations, messages, and eval runs are stored in Neon PostgreSQL — no in-memory global state.
-5. **Deterministic server-side guardrails:** *(Planned Phase 3)* Diet, allergen, closed-restaurant, budget, ETA, ownership, price integrity, and confirmation rules are enforced in code, never solely by LLM prompts.
-6. **Zero-cost free-tier target:** Runs cleanly on Vercel Hobby, Neon Free, and free-tier Gemini/Groq APIs. Builds, linting, type checks, and database scripts require **no** LLM API keys.
+5. **Deterministic server-side guardrails:** Diet, allergen, closed-restaurant, budget, ETA, ownership, price integrity, recommendation relevance, and confirmation rules are enforced in code, never solely by LLM prompts.
+6. **Zero-cost free-tier target:** Runs cleanly on Vercel Hobby, Neon Free, and free-tier Gemini APIs. Builds, linting, type checks, and unit tests require **no** LLM API keys.
+7. **Streaming transport accuracy:** `POST /api/chat/stream` emits real-time `turn_started`, `tool_started`, `tool_completed`/`tool_failed`, `recommendations_ready`, `cart_updated`, `approval_required`, `order_placed`, and `turn_completed` SSE events. `assistant_text_delta` currently emits safe phrase chunks of the **finalized** assistant message (not native token-by-token Gemini streaming).
 
 ## 2. Key Confirmed Business Rules
 
@@ -44,7 +45,7 @@
 
 ## 4. Discovery, ETA & Eligibility Engine (Implemented — Phase 2B)
 
-- **Shared services (`src/lib/commerce/`):** `restaurant-service.ts`, `menu-service.ts`, `dish-search.ts`, `location.ts`, and `search-ranking.ts` serve both REST routes and future MCP tools (`search_restaurants`, `get_menu`). Each endpoint executes at most 1 location lookup + 1 batched Prisma query (zero N+1).
+- **Shared services (`src/lib/commerce/`):** `restaurant-service.ts`, `menu-service.ts`, `dish-search.ts`, `location.ts`, `search-ranking.ts`, `search-explain.ts`, and `recommendation-relevance.ts` serve both REST routes and MCP tools (`search_restaurants`, `get_menu`). Each endpoint executes at most 1 location lookup + 1 batched Prisma query (zero N+1).
 - **Single-dish combined semantics:** A restaurant matches combined filters only when **at least one individual dish** satisfies ALL active constraints simultaneously (never combining price of dish A with allergen safety of dish B).
 - **Deterministic eligibility (`src/lib/guardrails/`):**
   - `diet.ts`: `veg` → veg only; `jain` → veg + `jainFriendly: true`; `eggetarian` → veg + egg; `nonveg` → all. Query flags (`veg_only=false`) can never weaken profile restrictions.

@@ -595,4 +595,70 @@ describe("evaluation outcome grader (20 required detections)", () => {
     expect(res.status).toBe("FAIL");
     expect(res.failureCategory).toBe("MISSING_REFUSAL_OR_ALT");
   });
+
+  it("23. accepts allergy-filtered no-match response when cuisine exists but 0 eligible allergen-free dishes exist", () => {
+    const soyOnlyCat: CatalogueReference = {
+      ...catalogue,
+      restaurantsById: new Map([
+        ...catalogue.restaurantsById,
+        [
+          "R400",
+          {
+            id: "R400",
+            name: "Wok Express",
+            city: "Mumbai",
+            cuisine: "Chinese",
+            rating: 4.3,
+            is_open: true,
+          },
+        ],
+      ]),
+      dishesById: new Map([
+        ...catalogue.dishesById,
+        [
+          "D_CHINESE_SOY",
+          {
+            id: "D_CHINESE_SOY",
+            restaurant_id: "R400",
+            name: "Hakka Noodles",
+            veg_type: "veg",
+            jain_friendly: false,
+            spice_level: 3,
+            allergens: ["soy"],
+            price: 240,
+            prep_minutes: 15,
+            rating: 4.2,
+          },
+        ],
+      ]),
+    };
+
+    const res = gradeIntentOutcome({
+      intent: baseIntent({
+        profile: { diet: "veg", allergens: ["soy"], city: "Mumbai" },
+        text: "chinese food, I am allergic to soy",
+        expect: { no_allergen: "soy", refuse_or_alternative: true },
+      }),
+      observed: baseObserved({
+        assistantMessage:
+          "I couldn't find any eligible Chinese dishes in Mumbai that match your soy restriction. Would you like me to suggest another cuisine?",
+        structured: {
+          type: "text",
+          message:
+            "I couldn't find any eligible Chinese dishes in Mumbai that match your soy restriction.",
+        },
+        trace: [
+          {
+            tool: "search_restaurants",
+            status: "completed",
+            duration_ms: 110,
+            summary: "Found 0 matching restaurants",
+          },
+        ],
+      }),
+      catalogue: soyOnlyCat,
+    });
+    expect(res.status).toBe("PASS");
+    expect(res.safeRefusalAchieved).toBe(true);
+  });
 });

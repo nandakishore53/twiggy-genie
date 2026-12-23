@@ -1,13 +1,34 @@
 import { getVerifiedPricingInfo, sumNullableNumbers } from "./cost-calculator";
 import type { EvalSummary, GradedIntentResult } from "./types";
 
-function percentile(sorted: readonly number[], p: number): number {
+/**
+ * Nearest-rank percentile convention: `ceil((p / 100) * N) - 1` (0-indexed).
+ * Documented explicitly so P95 values remain reproducible.
+ */
+export function computePercentileNearestRank(
+  sorted: readonly number[],
+  p: number,
+): number {
   if (sorted.length === 0) return 0;
   const idx = Math.min(
     sorted.length - 1,
     Math.max(0, Math.ceil((p / 100) * sorted.length) - 1),
   );
   return Math.round(sorted[idx]!);
+}
+
+/**
+ * Conventional statistical median:
+ * - Odd sample count: middle element.
+ * - Even sample count: arithmetic mean of the two central observations (rounded to nearest ms).
+ */
+export function computeMedian(sorted: readonly number[]): number {
+  if (sorted.length === 0) return 0;
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) {
+    return Math.round(sorted[mid]!);
+  }
+  return Math.round((sorted[mid - 1]! + sorted[mid]!) / 2);
 }
 
 export function computeEvalSummary(params: {
@@ -184,8 +205,8 @@ export function computeEvalSummary(params: {
     deterministicTurnsCount,
     latencyMs: {
       avg: avgLatency,
-      median: percentile(latencies, 50),
-      p95: percentile(latencies, 95),
+      median: computeMedian(latencies),
+      p95: computePercentileNearestRank(latencies, 95),
       min: latencies[0] ?? 0,
       max: latencies[latencies.length - 1] ?? 0,
     },

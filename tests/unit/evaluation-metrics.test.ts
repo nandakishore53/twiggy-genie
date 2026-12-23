@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { computeEvalSummary } from "@/../evals/metrics";
+import {
+  computeEvalSummary,
+  computeMedian,
+  computePercentileNearestRank,
+} from "@/../evals/metrics";
 import type { GradedIntentResult } from "@/../evals/types";
 
 function makeGraded(overrides: Partial<GradedIntentResult> = {}): GradedIntentResult {
@@ -100,8 +104,16 @@ describe("evaluation metrics aggregation", () => {
     expect(summary.tokens.unknownUsageCount).toBe(1);
     expect(summary.cost.actualBilledUsd).toBeNull();
     expect(summary.deterministicTurnsCount).toBe(1);
-    expect(summary.latencyMs.median).toBe(1000);
+    expect(summary.latencyMs.median).toBe(2000);
     expect(summary.latencyMs.p95).toBe(3000);
+  });
+
+  it("computes conventional even-count and odd-count medians and nearest-rank P95", () => {
+    expect(computeMedian([1000, 3000])).toBe(2000);
+    expect(computeMedian([8651, 8751])).toBe(8701); // Exact Phase 5B central pair verification!
+    expect(computeMedian([100, 200, 900])).toBe(200);
+    expect(computeMedian([])).toBe(0);
+    expect(computePercentileNearestRank([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 95)).toBe(10);
   });
 
   it("reports null token totals when every turn has unknown usage", () => {

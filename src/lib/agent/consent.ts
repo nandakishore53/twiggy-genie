@@ -27,17 +27,45 @@ const EXACT_APPROVE_PHRASES = new Set([
   "switch restaurant",
   "yes switch",
   "yes confirm",
+  "yes confirm order",
+  "yes confirm my order",
+  "yes confirm the order",
+  "yes confirm this order",
+  "confirm order",
+  "confirm my order",
+  "confirm the order",
+  "confirm this order",
+  "yes i confirm",
+  "i confirm",
+  "i confirm the order",
+  "yes i confirm the order",
+  "yes i confirm this order",
+  "yes i confirm the high value order",
+  "i confirm the high value order",
+  "confirm the high value order",
+  "yes place my order",
+  "place my order",
   "yes go ahead",
   "yes proceed",
   "yes place the order",
   "yes place order",
   "haan",
   "haan ji",
+  "haan confirm",
+  "haan confirm kardo",
+  "haan confirm kar do",
+  "confirm kardo",
+  "confirm kar do",
+  "haan order kar do",
+  "haan order kardo",
+  "haan proceed",
   "ha",
   "theek hai",
   "thik hai",
   "kar do",
+  "kardo",
   "order kar do",
+  "order kardo",
 ]);
 
 const EXACT_DECLINE_PHRASES = new Set([
@@ -92,10 +120,10 @@ export function classifyConsent(rawMessage: string): ConsentDecision {
     return "SAFETY_RESTRICTION_CHANGE";
   }
 
-  // Normalize punctuation (trailing periods/exclamations/commas) and whitespace.
+  // Normalize punctuation (trailing periods/exclamations/commas/hyphens) and whitespace.
   const normalized = trimmed
     .toLowerCase()
-    .replace(/[.!,;:]+/g, " ")
+    .replace(/[.!,;:\-]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 
