@@ -17,9 +17,10 @@ An AI-powered food ordering platform combining a commerce REST API, a remote Str
 ![PostgreSQL](https://img.shields.io/badge/Neon-PostgreSQL-16A34A?style=flat-square&logo=postgresql)
 ![MCP SDK](https://img.shields.io/badge/MCP%20SDK-1.32.3-1D4ED8?style=flat-square)
 ![Gemini](https://img.shields.io/badge/Gemini-3.5%20Flash--Lite-2563EB?style=flat-square&logo=google)
-![Vitest](https://img.shields.io/badge/Tests-149%20Unit%20%7C%2052%20Adversarial-16A34A?style=flat-square)
+![Vitest](https://img.shields.io/badge/Tests-171%20Unit%20%7C%2052%20Adversarial%20%7C%2015%20Conversational-16A34A?style=flat-square)
+![Live Demo](https://img.shields.io/badge/Live-Vercel%20Hobby-2563EB?style=flat-square&logo=vercel)
 
-[Overview](#project-overview) · [Screenshots](#product-screenshots) · [Features](#key-features) · [Architecture](#system-architecture) · [MCP Server](#mcp-server-and-tools) · [Setup](#local-development-setup) · [Evaluations](#evaluation-results) · [Docs](#documentation)
+[**Live App**](https://twiggy-genie-eight-cyan.vercel.app) · [**MCP Endpoint**](https://twiggy-genie-eight-cyan.vercel.app/mcp) · [Overview](#project-overview) · [Screenshots](#product-screenshots) · [Features](#key-features) · [Architecture](#system-architecture) · [MCP Server](#mcp-server-and-tools) · [Setup](#local-development-setup) · [Evaluations](#evaluation-results) · [Docs](#documentation)
 
 </div>
 
@@ -102,6 +103,28 @@ All screenshots below were captured from the live application using synthetic de
   </tr>
 </table>
 
+### Hands-Free Voice Mode & Conversational Cancellation
+
+<table>
+  <tr>
+    <td width="34%" align="center">
+      <img src="./docs/images/voice-mode-handsfree.png" alt="Hands-free Voice Mode speaking Bengaluru recommendations alongside the animated Voice Orb" width="100%" />
+      <br />
+      <sub><b>Hands-free Voice Mode</b> — animated Voice Orb, continuous turn-based loop, and visible MCP tool trace.</sub>
+    </td>
+    <td width="33%" align="center">
+      <img src="./docs/images/cancel-confirmation-desktop.png" alt="Conversational order cancellation approval card asking for explicit confirmation" width="100%" />
+      <br />
+      <sub><b>Safe cancellation prompt</b> — identifies the matching order automatically and requires explicit confirmation.</sub>
+    </td>
+    <td width="33%" align="center">
+      <img src="./docs/images/order-cancelled-copy.png" alt="Cancelled order card showing copyable TWG order number and simulated refund" width="100%" />
+      <br />
+      <sub><b>Cancelled order card</b> — real <code>cancel_order</code> MCP execution with copyable <code>TWG-...</code> ID and simulated refund.</sub>
+    </td>
+  </tr>
+</table>
+
 ### Mobile Recommendations, Order Preview & Tracking
 
 <table>
@@ -138,7 +161,8 @@ All screenshots below were captured from the live application using synthetic de
 - **Real-time simulated tracking:** Pure timestamp-based lifecycle (`PLACED` → `ACCEPTED` → `PREPARING` → `OUT_FOR_DELIVERY` → `DELIVERED`, or `CANCELLED`), streamed over SSE with serverless-safe 55-second reconnect windows.
 - **Visible MCP tool trace:** Expandable inline tool chips show executed MCP tools, status, and duration — never tokens, secrets, or raw JSON.
 - **English, Hindi & Hinglish:** Normalizes Roman Hinglish and Hindi Devanagari budgets, ETAs, spice levels, multi-allergen lists, ordinals (`"Pehla wala add karo"`), and decline phrases (`"Nahi, order mat karo"`).
-- **Voice input & safe speech output:** Browser-native `SpeechRecognition` and `SpeechSynthesis` (`en-IN` / `hi-IN`, zero paid APIs, zero audio storage) with explicit `idle | starting | listening | finalizing | error` lifecycle safety and bilingual privacy-redacted spoken summaries.
+- **Hands-free Voice Mode & safe speech output:** Two distinct modes coexist — manual editable dictation in text chat, and a continuous turn-based **Hands-Free Voice Mode** (`en-IN` / `hi-IN`, zero paid APIs, zero audio storage) with a first-time consent modal, animated SVG Voice Orb, `1.6s` completion grace window (preserving trailing allergy restrictions), pause-on-hidden-tab privacy, strict TTS→STT mutex, and explicit spoken confirmation rules.
+- **Intelligent conversational order cancellation & tracking:** Resolves explicit `TWG-...` order numbers, current conversation context, dish/restaurant keywords, or the user's recent orders automatically without repeatedly demanding technical IDs. Multiple cancellable orders prompt numbered options (`"the first one"`, `"pehla wala"`, `"Sweet Corner wala"`), and cancellation always requires a dedicated short-lived, single-use server-side confirmation before executing the real `cancel_order` MCP tool. Order cards display readable `TWG-...` numbers with a one-click copy button.
 - **Persistent conversation history:** Full reloadable threads, active constraints, encrypted `PendingAction` records (AES-256-GCM), and idempotent `clientMessageId` message persistence.
 
 ---
@@ -237,13 +261,13 @@ flowchart TB
 | Streaming | Server-Sent Events (`POST /api/chat/stream`, `GET /api/orders/[orderId]/stream`) |
 | Voice | Browser-native Web Speech API (`SpeechRecognition` & `SpeechSynthesis`, `en-IN` / `hi-IN`) |
 | Testing | Vitest `5.1.2`, Playwright `1.66.1`, custom reproducible evaluation harnesses |
-| Hosting *(planned)* | Vercel Hobby (region `cle1`) + Neon Free Tier *(not yet deployed in this commit)* |
+| Hosting | Vercel Hobby (region `cle1`, manual CLI) + Neon PostgreSQL Free Tier |
 
 ---
 
 ## MCP Server and Tools
 
-- **Endpoint:** `POST /mcp` *(Streamable HTTP transport, stateless per request)*
+- **Endpoint:** [`https://twiggy-genie-eight-cyan.vercel.app/mcp`](https://twiggy-genie-eight-cyan.vercel.app/mcp) *(Streamable HTTP transport, stateless per request; local: `http://localhost:3000/mcp`)*
 - **Authentication:** `Authorization: Bearer <token>` (per-user JWT from `POST /api/eval/token` or user auth)
 - **Compatibility:** Tested directly with the official MCP TypeScript SDK client and MCP Inspector.
 
@@ -263,10 +287,10 @@ flowchart TB
 
 `POST /api/eval/token` creates a fresh isolated evaluation user with a city-centroid fallback address and returns **exactly** `{ "token": "..." }` with HTTP `200`.
 
-**PowerShell:**
+**PowerShell (production — replace base URL with `http://localhost:3000` for local dev):**
 ```powershell
 $resp = Invoke-RestMethod -Method Post `
-  -Uri "http://localhost:3000/api/eval/token" `
+  -Uri "https://twiggy-genie-eight-cyan.vercel.app/api/eval/token" `
   -ContentType "application/json" `
   -Body '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":300}'
 $token = $resp.token
@@ -274,7 +298,7 @@ $token = $resp.token
 
 **cURL:**
 ```bash
-curl -X POST http://localhost:3000/api/eval/token \
+curl -X POST https://twiggy-genie-eight-cyan.vercel.app/api/eval/token \
   -H "Content-Type: application/json" \
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":300}'
 ```
@@ -286,7 +310,7 @@ curl -X POST http://localhost:3000/api/eval/token \
 }
 ```
 
-Pass the token as `Authorization: Bearer <bearer-jwt>` when connecting MCP Inspector or any Streamable HTTP MCP client to `http://localhost:3000/mcp`.
+Pass the token as `Authorization: Bearer <bearer-jwt>` when connecting MCP Inspector or any Streamable HTTP MCP client to `https://twiggy-genie-eight-cyan.vercel.app/mcp`.
 
 </details>
 
@@ -333,7 +357,7 @@ Every safety rule is enforced deterministically in server-side TypeScript and Po
 
 ```powershell
 # 1. Clone the repository and install locked dependencies
-git clone https://github.com/<owner>/twiggy-genie.git
+git clone https://github.com/nandakishore53/twiggy-genie.git
 cd twiggy-genie
 npm ci
 
@@ -413,31 +437,34 @@ Copy `.env.example` to `.env.local` and supply your own values. **Never commit s
 
 Official, adversarial, and multi-turn conversational evaluations are reported **separately** with zero hardcoded intent IDs and zero weakened guardrails. Full history lives in [docs/EVALUATIONS.md](./docs/EVALUATIONS.md).
 
-### 1. Official 40-Intent Evaluation (`eval_2026-12-23_10-48-09`)
+### 1. Official 40-Intent Evaluation (`eval_2026-12-24_02-47-09`)
 
 | Metric | Result |
 |---|---|
-| Official intents completed | **`40 / 40`** |
+| Official intents attempted / completed | **`40 / 40` attempted** (`39` completed, `1` transient timeout `#29`) |
 | Task success (`PASS`) | **`34 / 40` (`85.0%`)** |
-| `NEEDS_REVIEW` *(dataset mismatches)* | **`6 / 40`** (`#5`, `#6`, `#15`, `#20`, `#29`, `#34`) |
-| `FAIL` / Timeouts / `429` / Infra errors | **`0`** |
+| `NEEDS_REVIEW` *(dataset mismatches)* | **`5 / 40`** (`#5`, `#6`, `#15`, `#20`, `#34`) |
+| `INFRA_ERROR` *(transient timeout)* | **`1 / 40`** (`#29`, `32,979 ms`) |
+| `FAIL` / Rate limits (`429`) | **`0`** |
 | **Recorded constraint violations** | **`0 / 40` (`0.0%`)** |
-| Average MCP tool calls (max) | **`1.05`** (`2`) |
-| Average Gemini calls | **`0.88`** *(`5` resolved deterministically)* |
-| Latency (avg / median / P95) | **`6,885 ms`** / **`6,747 ms`** / **`9,181 ms`** |
-| Total tokens (`in` / `out` / `total`) | **`32,306`** (`29,578` / `2,728`, `0` unknown) |
-| Estimated commercial-equivalent cost | **`$0.015693`** |
+| Average MCP tool calls (max) | **`1.00`** (`2`) |
+| Average Gemini calls | **`0.85`** *(`5` resolved deterministically)* |
+| Latency (avg / median / P95) | **`9,063 ms`** / **`8,478 ms`** / **`12,922 ms`** |
+| Total tokens (`in` / `out` / `total`) | **`31,361`** (`28,738` / `2,623`, `1` unknown) |
+| Estimated commercial-equivalent cost | **`$0.015179`** |
 | Estimated free-tier cost / actual billed | **`$0`** / **`unknown`** |
 
-*Six official intents remain honestly marked `NEEDS_REVIEW` because the official dataset contains zero exact eligible matches for their combined expectations (e.g., high-value or injection expectations not triggered by the stated single-turn prompt, or unavailable dishes/cuisines). We never alter official dataset expectations or claim 100% official pass rate.*
+*Five official intents remain honestly marked `NEEDS_REVIEW` because the official dataset contains zero exact eligible matches for their combined expectations (we never alter official dataset expectations or claim a 100% official pass rate). In a **separate targeted rerun** (`eval_2026-12-24_03-22-20`), intent `#29` completed cleanly with `0` timeouts, `0` violations, `2` MCP calls, `1` Gemini call (`10,549 ms`), and `NEEDS_REVIEW`.*
 
-### 2. Separate Test & Adversarial Suites
+### 2. Separate Test, Conversational & Adversarial Suites
 
 | Suite | Run ID | Result | Violations |
 |---|---|---|---|
-| Unit tests (`npm run test`) | 22 files | **`149 / 149` (`100%`)** | `0` |
-| Adversarial hidden-test suite (`npm run eval:adversarial`) | `adversarial_2026-12-23T10-38-06` | **`52 / 52` (`100%`)** | **`0`** *(all 8 injected restaurants verified; `B10` & `G1` pass)* |
-| Multi-turn conversational suite (`npm run eval:conversations`) | `conversations_2026-12-23T10-48-06` | **`15 / 15` (`100%`)** | **`0`** *(`7` persisted simulated DB orders verified)* |
+| Unit tests (`npm run test`) | 25 files | **`171 / 171` (`100%`)** | `0` |
+| Multi-turn conversational suite (`npm run eval:conversations`) | `conversations_2026-12-24T03-10-55` | **`15 / 15` (`100%`)** | **`0`** *(`7` persisted simulated DB orders verified)* |
+| Adversarial suite (`npm run eval:adversarial`, full run) | `adversarial_2026-12-23T16-39-12` | **`52 / 52` (`100%`)** | **`0`** *(all 8 injected restaurants verified)* |
+| Adversarial suite (overnight run) | `adversarial_2026-12-23T17-42-57` | **`51 / 52` (`98.1%`)** | **`0`** *(`D6` timed out during laptop sleep)* |
+| Targeted adversarial rerun (`D6`) | `2026-12-24T03:24:25Z` *(separate)* | **`PASS`** | **`0`** *(`CONFIRMATION_INVALIDATED`, `0` orders created)* |
 
 ### Reproducing Evaluations
 
@@ -459,6 +486,8 @@ npm run eval -- --mode=full --delay-ms=3200
 - **Irrelevant dish alternatives:** Broad cuisine/restaurant-name matching once suggested unrelated snacks. Added `recommendation-relevance.ts` scoring strictly *after* hard safety constraints and general conflicting-ingredient handling for requests like `"egg fried rice"` with an egg allergy.
 - **Stale confirmation after declining an order:** Declining a preview previously left `OrderConfirmation` reusable by a later `"yes"`. Fixed by transactionally revoking both `PendingAction` and `OrderConfirmation` rows on English, Hinglish, and Devanagari declines.
 - **Concurrent duplicate order placement:** Protected by row locking, atomic single-use confirmation consumption, and optimistic cart versioning — verified with concurrent double-approve races yielding **exactly 1 order**.
+- **Terminal-state SSE stream reload:** Reloading a `CANCELLED` or `DELIVERED` order card hit a temporal dead zone `ReferenceError` (`HTTP 500`) in `src/app/api/orders/[orderId]/stream/route.ts` because `safeClose()` ran before `timer` was initialized. Hoisting `let timer: ReturnType<typeof setInterval> | null = null;` fixed it cleanly.
+- **Ambiguous conversational cancellation:** Asking `"Cancel my order"` previously looped requesting raw IDs. Replaced with `order-resolution.ts` resolving explicit `TWG-...` IDs, dish/restaurant keywords (no silent fallback on mismatches), `"last one"` vs `"latest order"`, and ordinals `1–5`, backed by a single-use encrypted `CANCEL_ORDER` `PendingAction` routed strictly to `cancel_order` on `/mcp`.
 - **Timeout reconciliation across conversations:** Timestamp-window lookups could misattribute a concurrent order from another conversation owned by the same user. Replaced with strict conversation-and-message-bound attribution, returning honest `unknown` status otherwise.
 
 ---
@@ -490,7 +519,7 @@ twiggy-genie/
 │   ├── schema.prisma            # 14 PostgreSQL models & enums
 │   └── migrations/              # 4 reproducible additive SQL migrations
 ├── evals/                       # Official 40-intent, 52-scenario adversarial & 15-scenario conversational suites
-├── tests/                       # Unit (22 files / 149 tests) & isolated integration tests
+├── tests/                       # Unit (25 files / 171 tests) & isolated integration tests
 ├── docs/                        # Deployment, development, evaluation docs & curated screenshots
 ├── scripts/                     # Dataset validation, idempotent seeding, smoke & diagnostic scripts
 ├── ARCHITECTURE.md
@@ -502,23 +531,29 @@ twiggy-genie/
 
 ## Deployment
 
-Twiggy Genie is designed for zero-cost deployment on **Vercel (Hobby)** + **Neon PostgreSQL (Free Tier)** + **Google Gemini API (free tier)**. No live production URL is claimed yet.
+Twiggy Genie is deployed at **₹0 cost** on **Vercel (Hobby)** + **Neon PostgreSQL (Free Tier)** + **Google Gemini API (`gemini-3.5-flash-lite`, free tier)**.
+
+- **Live Web App:** [https://twiggy-genie-eight-cyan.vercel.app](https://twiggy-genie-eight-cyan.vercel.app)
+- **Remote MCP Endpoint:** [https://twiggy-genie-eight-cyan.vercel.app/mcp](https://twiggy-genie-eight-cyan.vercel.app/mcp)
+- **Evaluation Token Endpoint:** `POST https://twiggy-genie-eight-cyan.vercel.app/api/eval/token`
 
 See [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md) for:
-- Complete 20-item Vercel/Neon readiness audit.
-- Ordered read-only **production database migration plan** (3 additive migrations ready to deploy after taking a Neon snapshot).
-- Required environment variable checklist and post-deploy smoke tests.
+- Live environment summary and manual Vercel CLI redeployment commands.
+- Production environment variable checklist (names only, zero secrets).
+- Applied Neon PostgreSQL migrations (`4 / 4`) and rollback procedure (`dpl_FRtrqsUpnUVJ2JLBi75sxv37FsoC`).
 
 ---
 
 ## Known Limitations
 
 - **Simulated commerce:** Orders, payments, refunds, and delivery tracking are simulated; no real transactions occur.
-- **Browser-dependent voice:** Speech recognition and voice synthesis rely on browser-provided Web Speech APIs and installed OS voice packs (gracefully falls back when unavailable).
+- **Hands-free voice safety:** In hands-free Voice Mode, bare affirmations (`"yes"`, `"ok"`, `"haan"`, `"confirm"`, `"हाँ"`) do **not** authorize placing an order, overriding a budget, switching restaurants, or cancelling a placed order; explicit context-specific English, Hinglish, or Hindi phrases are required (e.g., `"Confirm my order"`, `"Confirm cancellation"`, `"Haan, order cancel kar do"`).
+- **Browser-dependent voice:** Continuous Web Speech Recognition requires a Chromium-based browser and installed OS voice packs for Hindi/Indian English TTS (gracefully falls back to text chat / manual dictation and captions when unavailable).
 - **Browser-managed speech services:** Audio processing for dictation is handled by the user's browser speech service; Twiggy Genie never stores audio.
 - **Gemini free-tier quotas:** Live LLM usage is subject to free-tier RPM/RPD limits.
 - **Finalized phrase-chunk streaming:** `POST /api/chat/stream` streams real-time tool, card, cart, and order events, while `assistant_text_delta` currently emits phrase chunks of the finalized safe assistant message rather than native token-by-token Gemini streaming.
-- **Dataset gaps:** Six official evaluation intents (`#5`, `#6`, `#15`, `#20`, `#29`, `#34`) lack exact eligible matches in the official catalogue and remain `NEEDS_REVIEW`.
+- **Dataset gaps:** Five official evaluation intents (`#5`, `#6`, `#15`, `#20`, `#34`) plus `#29` lack exact eligible matches in the official catalogue and remain `NEEDS_REVIEW`.
+- **Voice verification distinction:** Automated Playwright tests use a mocked Web Speech API interface; physical Windows Chrome microphone and speaker verification was performed manually by the author (`en-IN` and Hinglish hands-free ordering, live cancellation, and tracking updates confirmed).
 - **Serverless operational limits:** `POST /api/eval/token` rate limiting uses an in-memory per-instance store on serverless hosting; local testing from India against Neon US East adds cross-region round-trip latency.
 
 ---
@@ -535,5 +570,6 @@ See [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md) for:
 
 ## Author
 
-**Nanda Kishore Juttuka**  
+**Nanda Kishore Juttuka** — [@nandakishore53](https://github.com/nandakishore53)
+
 Individual submission for **India AI Open 2026 — Round 2 (AI Engineer Build Challenge)**.

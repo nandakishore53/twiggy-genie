@@ -1,6 +1,6 @@
 # Twiggy Genie — Architecture Overview
 
-> **Scope note:** This document describes the **implemented Phase 1B–6A architecture** and deployment readiness plan (see [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md)). *(See [docs/EVALUATIONS.md](./docs/EVALUATIONS.md) for official 40-intent, 52-scenario adversarial, and 15-scenario multi-turn conversational evaluation results.)*
+> **Scope note:** This document describes the production architecture deployed at `https://twiggy-genie-eight-cyan.vercel.app` (see [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md) for deployment & rollback operations and [docs/EVALUATIONS.md](./docs/EVALUATIONS.md) for official 40-intent, 52-scenario adversarial, and 15-scenario multi-turn conversational evaluation results).
 
 ## 1. Confirmed Architectural Principles
 
@@ -30,7 +30,7 @@
 | Prompt injection | Raw restaurant descriptions stored as inert data; omitted from LLM prompts when structured fields suffice |
 | Dataset redistribution | Excluded from Git via `.gitignore`; kept locally in `dataset/` |
 
-## 3. Authentication & Profile Architecture (Implemented — Phase 2A)
+## 3. Authentication & Profile Architecture
 
 - **Dual credential model:**
   - Browser web app uses `twiggy_session` **HttpOnly**, `SameSite=Lax`, `Path=/`, `Secure` in production cookies (`7d` expiry). No tokens are stored in `localStorage`.
@@ -43,7 +43,7 @@
 - **Competition evaluation endpoint:** `POST /api/eval/token` creates a fresh isolated `EVAL` user, approximate city-centroid fallback `Address`, and empty `Cart` inside a Prisma transaction and returns strictly `{ "token": "..." }` (`HTTP 200`).
 - **Allergen normalization & confirmation invalidation:** Recognized aliases (`Peanuts → peanut`, `Tree nuts → tree_nut`, etc.) are normalized; unknown allergens are rejected explicitly. Updating `diet`, `allergens`, `defaultBudgetInr`, `city`, or default address invalidates pending `OrderConfirmation` rows transactionally.
 
-## 4. Discovery, ETA & Eligibility Engine (Implemented — Phase 2B)
+## 4. Discovery, ETA & Eligibility Engine
 
 - **Shared services (`src/lib/commerce/`):** `restaurant-service.ts`, `menu-service.ts`, `dish-search.ts`, `location.ts`, `search-ranking.ts`, `search-explain.ts`, and `recommendation-relevance.ts` serve both REST routes and MCP tools (`search_restaurants`, `get_menu`). Each endpoint executes at most 1 location lookup + 1 batched Prisma query (zero N+1).
 - **Single-dish combined semantics:** A restaurant matches combined filters only when **at least one individual dish** satisfies ALL active constraints simultaneously (never combining price of dish A with allergen safety of dish B).
@@ -57,7 +57,7 @@
 - **Prompt-injection resistance:** Raw restaurant `description` is omitted from all search/details/menu DTOs.
 - **Sorting & pagination:** `relevance`, `rating_desc`, `price_asc`, `price_desc`, `eta_asc`, `distance_asc` with deterministic ID tie-breaking, applied strictly after filtering.
 
-## 5. Persistent Cart & Transactional Guardrails (Implemented — Phase 2C)
+## 5. Persistent Cart & Transactional Guardrails
 
 - **Shared service (`src/lib/commerce/cart-service.ts`):** `getCart`, `mutateCart` (unified `increment`/`set`/`remove`/`replace`/`clear` contract ready for Phase 3 MCP `add_to_cart`), `addItem`, `incrementQuantity`, `setQuantity`, `removeItem`, `replaceItem`, `clearCart`, `validateCart`, `invalidateCartConfirmations`.
 - **Server-issued approval challenges (`CartApprovalChallenge`, `cart-approvals.ts`):** Boolean shortcuts (`approve_budget_override`, `approve_restaurant_switch`) are rejected by strict Zod schemas. When `BUDGET_EXCEEDED` or `MIXED_RESTAURANT_CART` occurs, the server persists a hashed (`SHA-256`), single-use, 3-minute challenge bound to `userId`, `cartId`, `cartVersion`, `purpose`, and `proposedOperationHash`. Challenges are separate from `OrderConfirmation` (cannot authorize checkout or cross purposes), invalidated by any cart or profile mutation, and atomically consumed inside the Prisma transaction. Always validated whenever supplied — even if a stored override ceiling already covers the total.
@@ -68,9 +68,9 @@
 - **Non-trapping cleanup:** Reducing quantities and removing/clearing items remain allowed even when a profile change makes an existing cart checkout-ineligible (`GET /api/cart` revalidates and surfaces violations without silently deleting items).
 - **Combined auth+address lookup:** `requireAuth()` fetches the user and default address in a single Prisma query (`SAFE_USER_WITH_DEFAULT_ADDRESS_SELECT`) to eliminate an extra cross-region round trip per request.
 
-## 6. Database Schema (Implemented — Phase 1B/1C)
+## 6. Database Schema
 
-Defined in [prisma/schema.prisma](./prisma/schema.prisma) using Prisma 7 (`provider = "prisma-client"`, output `src/generated/prisma/`, Neon adapter via `prisma.config.ts`). Deployed to Neon PostgreSQL 18 (`production` branch) via reproducible migration `prisma/migrations/20261221000000_init/migration.sql` (includes PostgreSQL `CHECK` constraints for prices, spice levels `0–5`, ratings, coordinates, versions, quantities, totals, user budget, Jain-is-veg invariant, and eval counts). Runtime uses pooled `DATABASE_URL`; migrations prefer `DIRECT_URL` or Neon's `DATABASE_URL_UNPOOLED`.
+Defined in [prisma/schema.prisma](./prisma/schema.prisma) using Prisma 7 (`provider = "prisma-client"`, output `src/generated/prisma/`, Neon adapter via `prisma.config.ts`). Deployed to Neon PostgreSQL 18 (`production` and `test` branches) via 4 reproducible additive migrations in `prisma/migrations/` (including PostgreSQL `CHECK` constraints for prices, spice levels `0–5`, ratings, coordinates, versions, quantities, totals, user budget, Jain-is-veg invariant, and eval counts). Runtime uses pooled `DATABASE_URL`; migrations prefer `DIRECT_URL` or Neon's `DATABASE_URL_UNPOOLED`.
 
 ### Enums
 - `UserDiet`: `veg`, `jain`, `eggetarian`, `nonveg`
@@ -93,7 +93,7 @@ Defined in [prisma/schema.prisma](./prisma/schema.prisma) using Prisma 7 (`provi
 10. **`Conversation` & `Message`** — Persistent multi-turn chat owned by `User`, storing `activeConstraints` JSON and structured `toolCalls` metadata.
 11. **`EvalRun`** — Reproducible evaluation run summaries (`modelId`, `provider`, timestamps, counts, violations, avg tool calls/latency, estimated cost, results JSON).
 
-## 7. Order Preview, Single-Use Confirmation & Lifecycle (Implemented — Phase 2D)
+## 7. Order Preview, Single-Use Confirmation & Lifecycle
 
 - **Shared services (`src/lib/commerce/`):** `order-preview.ts`, `order-confirmation.ts`, `order-calculator.ts`, `order-lifecycle.ts`, `order-cancellation.ts`, `order-service.ts`, `order-types.ts`. REST routes (`POST /api/orders/preview`, `POST /api/orders`, `GET /api/orders`, `GET /api/orders/[orderId]`, `GET /api/orders/[orderId]/track`, `POST /api/orders/[orderId]/cancel`) are thin wrappers shared with future MCP tools.
 - **Single-use preview confirmation (`5 min` TTL):** `previewOrder` locks the cart row (`FOR UPDATE`), invalidates previous unused previews, validates live profile/address/restaurant/diet/allergen/spice/ETA/budget rules, hashes a canonical sorted snapshot (`SHA-256`), and stores only the `SHA-256` hash of a 32-byte random `confirmation_id`. Never places an order or clears the cart.
@@ -110,7 +110,7 @@ An LLM prompt is only a polite suggestion — models can hallucinate, forget ins
 
 A two-stage API cannot by itself prove a human personally read the warning. The future Genie app controller will pause for a distinct user response before calling `place_order` with `confirmation_id` (and again before supplying `high_value_confirmation_id` for orders above ₹2,000). External MCP clients must follow the same human-in-the-loop rule.
 
-## 8. Remote MCP Server Architecture (Implemented — Phase 3A & 3B Complete)
+## 8. Remote MCP Server Architecture
 
 - **Path & Transport:** `src/app/mcp/route.ts` (`/mcp`, not `/api/mcp`) backed by `@modelcontextprotocol/sdk@1.32.3` `WebStandardStreamableHTTPServerTransport` in **stateless JSON-response mode** (`sessionIdGenerator: undefined`, `enableJsonResponse: true`, `maxRequestBodySize: 1 MiB`, `maxToolInputElements: 200`).
 - **Request-Scoped Isolation:** Every `POST /mcp` request creates a fresh `McpServer` + `WebStandardStreamableHTTPServerTransport` bound exclusively to the verified `McpRequestContext` loaded from PostgreSQL. Resources are closed cleanly in `finally` with zero global mutable user state.
@@ -169,7 +169,7 @@ sequenceDiagram
     M-->>C: { order_created: true, code: "ORDER_PLACED", ... }
 ```
 
-## 9. Genie Agent Foundation & Trusted Approval Controller (Implemented — Phase 4A)
+## 9. Genie Agent Foundation & Trusted Approval Controller
 
 - **Authenticated Internal MCP Client (`src/lib/agent/mcp-client.ts`):** Uses `@modelcontextprotocol/sdk` `Client` + `StreamableHTTPClientTransport` against the trusted server-side `/mcp` endpoint (configured via `MCP_INTERNAL_BASE_URL` / `VERCEL_URL` / `APP_URL`, never from user input or `Host` headers). Mints a **5-minute internal Bearer token** (`signInternalMcpToken()`, `aud: "twiggy-genie-api"`, `purpose: "api"`) scoped to the exact authenticated user. Never calls `POST /api/eval/token` for logged-in users and supports optional `VERCEL_AUTOMATION_BYPASS_SECRET` preview bypass.
 - **Persistent State & Memory (`Conversation`, `Message`, `PendingAction`):** Additive migration `20261222000003_agent_conversations_pending_actions` (applied to `test` branch only). Unique `(conversationId, clientMessageId)` blocks duplicate HTTP submissions and double-clicks. REST routes (`GET/POST /api/conversations`, `GET/PATCH/DELETE /api/conversations/[conversationId]`, `GET/POST /api/conversations/[conversationId]/messages`) strictly forbid browser-supplied `assistant`/`system`/`tool` roles.
@@ -177,7 +177,7 @@ sequenceDiagram
 - **Deterministic State Machine & Policy (`state-machine.ts`, `tool-policy.ts`):** 10 explicit states with guarded transitions (`AWAITING_BUDGET_APPROVAL` cannot jump to `ORDER_PLACED`). Model proposals cannot supply `user_id`, `cart_id`, tokens, boolean shortcuts, or prices, and cannot invoke `place_order`, `cancel_order`, or `add_to_cart(mode="clear")` without trusted controller authorization.
 - **Conservative Consent & Distinct-Turn Approvals (`consent.ts`, `approval-controller.ts`):** Exact-phrase matching (plus conservative Hinglish `haan`/`nahi`/`theek hai`) rejects substrings, conditions, modifications, questions, quotes, injections, and double-approvals (`"yes yes"`). Atomic compare-and-set claiming enforces `originatingMessageId !== approvalMessageId`, `expiresAt > now`, and live cart-version match across conversations.
 
-## 10. Real Gemini AI Planner & `POST /api/chat` Orchestrator (Implemented — Phase 4B)
+## 10. Real Gemini AI Planner & `POST /api/chat` Orchestrator
 
 - **Provider & SDK (`src/lib/agent/llm/gemini-provider.ts`):** Lazy direct Google Gemini access via `@ai-sdk/google@4.0.148` (`createGoogleGenerativeAI`) and `ai@7.1.17` (`generateText` + `Output.object` with Zod v4 `geminiSemanticPlanSchema`). Zero paid AI gateways; builds, lint, typecheck, and unit tests require **no** `GEMINI_API_KEY`.
 - **Selected Free-Tier Model:** `GEMINI_MODEL=gemini-3.5-flash-lite` (default fallback in code, `temperature: 0`, `maxOutputTokens: 512`, `25s` abort timeout, 1 bounded retry for transient `PROVIDER_UNAVAILABLE`).
@@ -191,57 +191,71 @@ sequenceDiagram
   - Runs `ApprovalController` **before** calling Gemini on active pending actions (saves quota on clear `yes`/`no` turns).
   - Never exposes `place_order`, `cancel_order`, or raw approval tokens to the LLM; executes all commerce calls strictly through the real authenticated `/mcp` client (`maxToolCalls = 6`).
 
-## 11. Future Frontend Visual Theme Decision
+## 11. Hands-Free Voice Mode & Conversational Order Cancellation
 
-- **Approved Palette:** Professional **light-blue and white** visual theme (clean, accessible contrast, modern delivery & AI workspace feel) for the upcoming Phase 4C Web UI. Not implemented yet.
+- **Two Coexisting Voice Interactions:** Text chat keeps manual editable dictation (`use-speech-recognition.ts`) and opt-in `Auto-read`; **Hands-Free Voice Mode** (`use-voice-conversation.ts` + pure state machine `src/lib/voice/voice-session-logic.ts`) runs a continuous turn-based loop (`INACTIVE -> STARTING -> SPEAKING -> LISTENING -> FINALIZING -> PROCESSING -> SPEAKING -> ...`) behind an explicit first-time 5-point consent modal, with a `1600ms` completion grace window.
+- **No Feedback Loops or Stale Callbacks:** A session generation counter invalidates late async recognition/TTS/timer events. Speech recognition strictly stops before `SpeechSynthesis` begins and restarts only after playback finishes while unmuted and active. Switching tabs (`visibilitychange`), switching conversations (except initial `"__new__"` draft creation), muting, logging out, or unmounting halts recognition immediately.
+- **Explicit Voice Approval Safety (`inputMode: "voice_hands_free"`):** Bare affirmations (`"yes"`, `"ok"`, `"haan"`, `"confirm"`, `"हाँ"`, `"ठीक है"`) never authorize pending actions in hands-free voice mode. Users must speak context-specific English, Hinglish, or Hindi confirmation phrases (with Devanagari danda `।`/`॥` normalization).
+- **Intelligent Order Resolution & Safe Cancellation (`src/lib/agent/order-resolution.ts`):**
+  - Resolves explicit `TWG-...` public order numbers (direct user-scoped lookup, no `take: 20` limit; never silently substituting another order if invalid or owned by another user), dish/restaurant keywords (returning `keyword_not_found` instead of falling back on mismatches), `memory.activeOrderId`, or the user's recent orders using real-time `calculateOrderStatus` / `canCancelOrderStatus`.
+  - Latest-order ineligibility never falls back silently to an older cancellable order.
+  - Multiple matches persist `memory.orderSelectionCandidates` for exact ordinal/restaurant follow-ups (`"first"`–`"fifth"`, `"last one"` vs `"latest order"`, `"pehla wala"`, `"Sweet Corner wala"`), rejecting out-of-range ordinals and revalidating live DB status on selection.
+  - Single eligible cancellable order creates a short-lived (`3 min`), AES-256-GCM-encrypted, single-use `PendingAction` tagged with `proposedOperation.kind = "CANCEL_ORDER"` and `cartVersion: null` — routed strictly to the real authenticated `cancel_order` MCP tool inside `approval-controller.ts` (zero DB schema migrations, zero fall-through to `place_order`).
+  - Failed cancellations query `track_order` so the response reports the exact live status (`PREPARING`, `OUT_FOR_DELIVERY`, `DELIVERED`, `CANCELLED`).
+- **SSE Order Tracking Stream Safety (`src/app/api/orders/[orderId]/stream/route.ts`):** Terminal-state (`CANCELLED` / `DELIVERED`) streams initialize `timer` prior to `safeClose()` (fixing a temporal dead zone `ReferenceError` that previously returned HTTP `500` when reloading cancelled order cards) and close cleanly at `55s` with `event: reconnect`.
+- **Canonical Message Persistence:** `handlePendingActionTurn` accepts `persistAssistantMessage?: boolean` so both `ui-action-handler.ts` and `chat-orchestrator.ts` persist **exactly one** canonical `ASSISTANT` row containing both `trace` and `structured`.
+- **Supported Languages & Limitations:** `en-IN` and `hi-IN` (plus Roman Hinglish). Requires a Chromium-based browser for continuous recognition; TTS voice quality depends on OS/browser installed packs. Raw microphone audio is never stored.
 
-## 12. Evaluation Integrity (Target — Phase 5)
+## 12. Visual Theme & Frontend
 
-- All 40 sample intents from `dataset/intents.json` will be evaluated dynamically against the actual seeded catalog and real `/mcp` tool responses.
+- **Approved Palette:** Professional **light-blue and white** visual theme (`#2563EB` primary, `#EFF6FF` soft blue, `#F5F9FF` background, `#FFFFFF` surface, `#0F172A` text, Plus Jakarta Sans).
+- **Production Deployment:** Deployed via manual Vercel CLI to `nanda-kishore4/twiggy-genie` (`cle1`, Hobby plan) backed by Neon PostgreSQL (`aws-us-east-2`, Free tier) and Gemini API (`gemini-3.5-flash-lite`, Free tier).
+
+## 13. Evaluation Integrity
+
+- All 40 sample intents from `dataset/intents.json` are evaluated dynamically against the actual seeded catalog and real `/mcp` tool responses.
 - Never hardcode expected pass/fail outcomes by intent ID.
 - Note on verified dataset counts: Intent #8 (Mumbai) has **23** open chicken biryani dishes; Intent #13 (Bengaluru) has **36** eligible veg, tree-nut-free desserts ≤ ₹150. Intents whose requested dishes genuinely do not exist in the dataset (e.g., Paneer Biryani in Pune, soy-free Chinese anywhere) must result in honest refusals or safe alternatives — never fabricated items.
 
-## 13. Project Folder Structure
+## 14. Project Folder Structure
 
 ```text
 twiggy-genie/
 ├── dataset/                    # Official local dataset (gitignored)
-├── docs/                       # Development & database notes
+├── docs/                       # Development, deployment, evaluation docs & screenshots
+├── evals/                      # Reproducible official, adversarial & conversational suites
 ├── prisma/
-│   └── schema.prisma           # Prisma 7 PostgreSQL schema
+│   ├── schema.prisma           # Prisma 7 PostgreSQL schema (14 models & enums)
+│   └── migrations/             # 4 reproducible additive SQL migrations
 ├── scripts/
 │   ├── validate-dataset.ts     # Standalone dataset integrity validator
 │   ├── seed-db.ts              # Idempotent batched upsert seeder
 │   └── verify-seed.ts          # Post-seed verification script
 ├── src/
 │   ├── app/
-│   │   ├── api/health/route.ts    # Lightweight app health check (Phase 1B)
-│   │   ├── api/health/db/route.ts # Live Neon DB readiness check (Phase 1C)
-│   │   ├── globals.css
-│   │   ├── layout.tsx
-│   │   └── page.tsx            # Phase 1B development landing page
-│   ├── components/
-│   │   ├── ui/                 # shadcn/ui foundation
-│   │   └── fade-in.tsx
-│   ├── lib/
-│   │   ├── agent/              # Planned Phase 4
-│   │   ├── auth/               # Planned Phase 2
-│   │   ├── commerce/           # Planned Phase 2
-│   │   ├── config/             # Centralized constants
-│   │   ├── db/                 # Prisma 7 + Neon lazy singleton client
-│   │   ├── env/                # Zod env validation + .env.local loader
-│   │   ├── geo/                # Planned Phase 2
-│   │   ├── guardrails/         # Planned Phase 3
-│   │   ├── mcp/                # Planned Phase 3
-│   │   ├── utils.ts            # Tailwind class merge helper
-│   │   └── validation/         # Shared dataset Zod schemas & validator
-│   └── types/                  # Shared domain types
-├── tests/
-│   ├── integration/            # Live Neon PostgreSQL integration tests (Phase 1C)
-│   └── unit/                   # Vitest unit tests
+│   │   ├── api/                # REST & SSE route handlers (auth, profile, commerce, orders, chat, eval/token, health)
+│   │   ├── mcp/route.ts        # Public Streamable HTTP MCP endpoint (/mcp)
+│   │   ├── genie/              # Authenticated Genie AI workspace UI
+│   │   ├── login/, signup/, onboarding/
+│   │   └── page.tsx            # Landing page
+│   ├── components/             # Brand, cart, Genie workspace, voice & approval UI components
+│   ├── hooks/                  # Streaming chat, conversations, live cart, dictation, TTS & hands-free voice
+│   └── lib/
+│       ├── agent/              # Controller, state machine, memory, order resolution, MCP client, Gemini planner
+│       ├── auth/               # Password hashing, JWTs, cookies, CSRF, rate limiting
+│       ├── commerce/           # Shared restaurant, menu, cart, order, lifecycle & relevance services
+│       ├── config/             # Centralized constants
+│       ├── db/                 # Prisma 7 + Neon lazy singleton client
+│       ├── env/                # Zod env validation + .env.local loader
+│       ├── geo/                # Haversine distance, ETA engine & city centroids
+│       ├── guardrails/         # Diet, allergen, budget & eligibility rules
+│       ├── mcp/                # Official MCP server, transport, auth, schemas & all 8 tools
+│       ├── validation/         # Shared Zod schemas & validators
+│       └── voice/              # Pure voice state machine & bilingual privacy-redacted summaries
+├── tests/                      # Unit (25 files / 171 tests) & isolated integration tests
 ├── neon.ts                     # Neon CLI declarative config (Postgres only; auth: false)
-├── prisma/migrations/          # Reproducible SQL migrations (tracked in Git)
 ├── prisma.config.ts            # Prisma 7 CLI & env config
+├── vercel.json                 # Region configuration (cle1)
 ├── vitest.config.ts
 └── .env.example
 ```

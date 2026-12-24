@@ -1,6 +1,6 @@
-# Development Guide — Twiggy Genie (Phase 6A)
+# Development Guide — Twiggy Genie
 
-For production Vercel deployment, environment variable tables, and the read-only Neon PostgreSQL migration plan, see [DEPLOYMENT.md](./DEPLOYMENT.md).
+For production Vercel deployment, live URLs, environment variable tables, and rollback instructions, see [DEPLOYMENT.md](./DEPLOYMENT.md).
 
 ## 1. Environment Variables & Neon Setup
 
@@ -18,8 +18,9 @@ Copy-Item .env.example .env.local
    - **Pooled connection string** (hostname contains `-pooler`) → paste into `DATABASE_URL` in `.env.local`.
    - **Direct connection string** (no `-pooler`) → paste into `DIRECT_URL` in `.env.local`.
 4. Ensure both strings include `?sslmode=require`.
-5. Generate a local `JWT_SECRET` (needed starting Phase 2):
+5. Generate local cryptographic secrets (`JWT_SECRET` and a distinct `PENDING_ACTION_ENCRYPTION_KEY`):
    ```powershell
+   node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
    node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
    ```
 6. `GEMINI_MODEL=gemini-3.5-flash-lite` (optional non-secret override) and `GEMINI_API_KEY` (required only for live Genie chat, `npm run check:gemini`, and `npm run test:genie`; never required for builds, lint, typecheck, or unit tests). `GROQ_API_KEY` remains optional/unused.
@@ -121,10 +122,11 @@ Set `TEST_DATABASE_URL` in `.env.local` pointing to a **dedicated non-production
 - Branch name: **`test`** (`br-calm-tree-bnusppls`, parent `production`, `default: false`, `primary: false`, free tier).
 - **Important:** `neon branches create` returned `expires_at: undefined` — automatic 7-day expiration is **not** enabled on this branch unless configured explicitly. Delete or reset manually when finished if desired.
 - `.env.local` stores `TEST_DATABASE_URL` (pooled) and `TEST_DATABASE_URL_UNPOOLED` (direct unpooled) without modifying `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, or `JWT_SECRET`.
-- Pending additive migrations deployed to **`test` only** (review before applying to `production`):
-  1. `20261221000001_cart_approval_challenges`
-  2. `20261222000002_order_restaurant_snapshot`
-  3. `20261222000003_agent_conversations_pending_actions`
+- All 4 additive migrations are deployed to both **`test`** and **`production`**:
+  1. `20261221000000_init`
+  2. `20261221000001_cart_approval_challenges`
+  3. `20261222000002_order_restaurant_snapshot`
+  4. `20261222000003_agent_conversations_pending_actions`
 
 ### Phase 4B Gemini AI Environment Variables & Diagnostics
 
@@ -141,12 +143,14 @@ Set `TEST_DATABASE_URL` in `.env.local` pointing to a **dedicated non-production
 - `VERCEL_AUTOMATION_BYPASS_SECRET` (optional): sent as `x-vercel-protection-bypass` header for protected Vercel preview deployments.
 - `AGENT_TEST_MCP_URL` (test-only): enables live TCP `/mcp` runs in `tests/integration/agent-mcp.test.ts` and `tests/integration/agent-approval.test.ts`.
 
-### Phase 5A–5C.1 Evaluation Harness & Voice Architecture
+### Evaluation Harness & Voice Architecture
 
 - See [docs/EVALUATIONS.md](./EVALUATIONS.md) for `npm run eval:validate`, `npm run eval:smoke`, `npm run eval:required`, `npm run eval:adversarial`, `npm run eval:conversations`, `npm run eval`, `--resume`, and exact recorded metrics.
 - Generated evaluation artifacts are written to `/evals/results/<run-id>/` (gitignored).
-- **Voice input/output (zero paid APIs):** Uses browser-native `SpeechRecognition` / `webkitSpeechRecognition` (`en-IN`, `hi-IN`) and `window.speechSynthesis` (auto-read disabled by default). Raw audio is never stored in PostgreSQL, `localStorage`, or logs. Browser recognition may use the browser vendor's speech service. Recognized transcripts are inserted into the editable composer and **never** auto-submitted.
-- **Manual Windows Chrome voice check:** Start `npm run dev`, open `http://localhost:3000/genie` in Chrome, click **Mic** (accept permission), speak `"300 ke andar vegetarian khana"`, verify the transcript appears in the composer without sending, edit if needed, press Enter, then click **Listen** on Genie's finalized reply to verify safe spoken playback.
+- **Unit tests:** `npm run test` runs `25` test files (`171` tests) with zero database or LLM credentials required, including hands-free voice session state machine, explicit voice approval safety, and conversational order cancellation/resolution regressions.
+- **Voice input/output (zero paid APIs):** Uses browser-native `SpeechRecognition` / `webkitSpeechRecognition` (`en-IN`, `hi-IN`) and `window.speechSynthesis`. Raw audio is never stored in PostgreSQL, `localStorage`, or logs. Two modes coexist:
+  1. **Manual dictation** in text chat — editable transcript, never auto-sends.
+  2. **Hands-free Voice Mode** — explicit first-time consent modal, `1600ms` completion grace window, pause-on-hidden-tab privacy, TTS→STT feedback mutex, and explicit context-specific spoken confirmation phrases (bare `"yes"`/`"ok"`/`"haan"` never authorize sensitive actions in hands-free mode).
 - Note on SSE streaming accuracy: `POST /api/chat/stream` emits real-time tool/card/cart/approval/order events; `assistant_text_delta` currently chunks the finalized safe assistant response rather than native Gemini token streaming.
 
 ### Order Checkout & Lifecycle Notes
@@ -162,14 +166,14 @@ Set `TEST_DATABASE_URL` in `.env.local` pointing to a **dedicated non-production
 - Deterministic precedence: `RESTAURANT_CLOSED` → `DELIVERY_LOCATION_UNSUPPORTED` → `MIXED_RESTAURANT_CART` → `DIET_VIOLATION` → `ALLERGEN_CONFLICT` → `SPICE_CONSTRAINT_VIOLATION` → `ETA_EXCEEDED` → `BUDGET_EXCEEDED`.
 - High-value boundary: `total_inr > 2000` sets `requires_high_value_confirmation = true` (`1999`/`2000` = `false`, `2001` = `true`).
 
-### MCP Server & Inspector Testing (Phase 3A & 3B Complete)
+### MCP Server & Inspector Testing
 
 - Endpoint: `http://127.0.0.1:<PORT>/mcp` (stateless Streamable HTTP via `@modelcontextprotocol/sdk@1.32.3`).
 - Complete 8-tool contract: `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`.
 - `GET`, `DELETE`, `PUT`, `PATCH` intentionally return `405 Method Not Allowed` (`Allow: POST, OPTIONS`).
 - Run `npm run test:mcp` against a local server started with `TEST_DATABASE_URL` (never production).
 - Note on approval tokens: `BUDGET_EXCEEDED`, `MIXED_RESTAURANT_CART`, and `HIGH_VALUE_CONFIRMATION_REQUIRED` require explicit human approval in the client before re-submitting issued tokens.
-- Future Phase 4 frontend design note: use a **professional light-blue and white theme**.
+- Frontend design system: **professional light-blue and white theme**.
 
 ### Dependency Audit Note
 
