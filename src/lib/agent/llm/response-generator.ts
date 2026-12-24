@@ -75,6 +75,9 @@ export type StructuredAssistantPayload =
       quantity?: number;
       total_inr?: number;
       threshold_inr?: number;
+      order_number?: string;
+      restaurant_name?: string;
+      item_summary?: string;
     }
   | {
       type: "order_confirmation";
@@ -93,6 +96,8 @@ export type StructuredAssistantPayload =
       type: "order_tracking";
       order_id: string;
       order_number?: string;
+      restaurant_name?: string;
+      total_inr?: number;
       status: string;
       progress_percent: number;
       can_cancel?: boolean;

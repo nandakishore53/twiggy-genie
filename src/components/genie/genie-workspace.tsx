@@ -4,6 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import {
   ArrowDown,
+  AudioLines,
   Check,
   Copy,
   MapPin,
@@ -28,6 +29,8 @@ import {
   MobileSidebarDrawer,
 } from "@/components/genie/genie-sidebar";
 import { LiveToolProgress, ToolTracePanel } from "@/components/genie/tool-trace";
+import { VoiceModeConsentModal } from "@/components/genie/voice-mode-consent-modal";
+import { VoiceModePanel } from "@/components/genie/voice-mode-panel";
 import { GenieWelcomeState } from "@/components/genie/welcome-state";
 import { DietBadge } from "@/components/shared/diet-badge";
 import { InlineAlert, Skeleton } from "@/components/shared/feedback";
@@ -42,7 +45,9 @@ import {
   type SpeechLang,
 } from "@/hooks/use-speech-recognition";
 import { useSpeechSynthesis } from "@/hooks/use-speech-synthesis";
+import { useVoiceConversation } from "@/hooks/use-voice-conversation";
 import { buildSpokenSummary } from "@/lib/voice/spoken-summary";
+import { VOICE_DISCLOSURE_STORAGE_KEY } from "@/lib/voice/voice-session-logic";
 import type { UserDietValue } from "@/lib/config/constants";
 import type { RecommendationCardDTO } from "@/lib/agent/llm/response-generator";
 import { cn } from "@/lib/utils";
@@ -79,6 +84,7 @@ export function GenieWorkspace({
   const [copiedId, setCopiedId] = React.useState<string | null>(null);
   const [showScrollBtn, setShowScrollBtn] = React.useState(false);
   const [speechLang, setSpeechLang] = React.useState<SpeechLang>("en-IN");
+  const [voiceConsentOpen, setVoiceConsentOpen] = React.useState(false);
   const lastAutoSpokenIdRef = React.useRef<string | null>(null);
 
   const composerRef = React.useRef<HTMLTextAreaElement | null>(null);
@@ -124,9 +130,45 @@ export function GenieWorkspace({
     },
   });
 
-  // Opt-in auto read-aloud: ONLY speaks finalized assistant messages (never SSE chunks).
+  const ensureConversation = React.useCallback(async (): Promise<string | null> => {
+    if (activeConversationId) return activeConversationId;
+    try {
+      const created = await convs.createConversation();
+      if (!created) return null;
+      setActiveConversationId(created.id);
+      return created.id;
+    } catch {
+      chat.setError("Could not create a new conversation. Please try again.");
+      return null;
+    }
+  }, [activeConversationId, chat, convs]);
+
+  const voice = useVoiceConversation({
+    language: speechLang,
+    conversationKey: draftKey,
+    tts,
+    onBeforeStart: () => {
+      stt.cancel();
+      tts.stop();
+    },
+    onAbortProcessing: chat.stopGeneration,
+    onSubmitUtterance: async (transcript, clientMessageId) => {
+      const convId = await ensureConversation();
+      if (!convId) {
+        return { ok: false };
+      }
+      nearBottomRef.current = true;
+      return chat.sendMessage(convId, transcript, undefined, {
+        clientMessageId,
+        inputMode: "voice_hands_free",
+      });
+    },
+  });
+
+  // Opt-in auto read-aloud for TEXT mode: ONLY speaks finalized assistant messages
+  // and stays strictly quiet while hands-free Voice Mode manages its own playback.
   React.useEffect(() => {
-    if (!tts.autoRead || chat.sending || stt.busy) return;
+    if (voice.active || !tts.autoRead || chat.sending || stt.busy) return;
     const last = chat.messages[chat.messages.length - 1];
     if (
       !last ||
@@ -139,7 +181,35 @@ export function GenieWorkspace({
     lastAutoSpokenIdRef.current = last.id;
     const summary = buildSpokenSummary(last.content, last.structured, speechLang);
     if (summary) tts.speak(last.id, summary);
-  }, [chat.messages, chat.sending, stt.busy, speechLang, tts]);
+  }, [voice.active, chat.messages, chat.sending, stt.busy, speechLang, tts]);
+
+  const handleVoiceModeButtonClick = React.useCallback(() => {
+    if (voice.active) {
+      voice.endSession();
+      return;
+    }
+    let disclosed = false;
+    try {
+      disclosed = window.localStorage.getItem(VOICE_DISCLOSURE_STORAGE_KEY) === "accepted";
+    } catch {
+      disclosed = false;
+    }
+    if (!disclosed) {
+      setVoiceConsentOpen(true);
+      return;
+    }
+    voice.startSession({ speakWelcome: true });
+  }, [voice]);
+
+  const handleConfirmVoiceConsent = React.useCallback(() => {
+    try {
+      window.localStorage.setItem(VOICE_DISCLOSURE_STORAGE_KEY, "accepted");
+    } catch {
+      // ignore storage errors
+    }
+    setVoiceConsentOpen(false);
+    voice.startSession({ speakWelcome: true });
+  }, [voice]);
 
   const scrollToBottom = React.useCallback((smooth = true) => {
     const el = scrollContainerRef.current;
@@ -158,21 +228,8 @@ export function GenieWorkspace({
     if (!el) return;
     const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
     nearBottomRef.current = dist < 120;
-    setShowScrollBtn(dist > 180);
+    setShowScrollBtn(dist > 200);
   }
-
-  const ensureConversation = React.useCallback(async (): Promise<string | null> => {
-    if (activeConversationId) return activeConversationId;
-    try {
-      const created = await convs.createConversation();
-      if (!created) return null;
-      setActiveConversationId(created.id);
-      return created.id;
-    } catch {
-      chat.setError("Could not create a new conversation. Please try again.");
-      return null;
-    }
-  }, [activeConversationId, chat, convs]);
 
   const handleSendText = React.useCallback(
     async (text: string) => {
@@ -188,34 +245,37 @@ export function GenieWorkspace({
   );
 
   const handleNewChat = React.useCallback(() => {
+    voice.endSession();
     stt.cancel();
     tts.stop();
     setActiveConversationId(null);
     chat.resetMessages();
     setTimeout(() => composerRef.current?.focus(), 60);
-  }, [chat, stt, tts]);
+  }, [chat, stt, tts, voice]);
 
   const handleSelectConversation = React.useCallback(
     async (id: string) => {
+      voice.endSession();
       stt.cancel();
       tts.stop();
       setActiveConversationId(id);
       nearBottomRef.current = true;
       await chat.loadConversation(id);
     },
-    [chat, stt, tts],
+    [chat, stt, tts, voice],
   );
 
   const handleDeleteConversation = React.useCallback(
     async (id: string) => {
       const ok = await convs.deleteConversation(id);
       if (ok && activeConversationId === id) {
+        voice.endSession();
         setActiveConversationId(null);
         chat.resetMessages();
       }
       return ok;
     },
-    [activeConversationId, chat, convs],
+    [activeConversationId, chat, convs, voice],
   );
 
   const handleAddRecommendation = React.useCallback(
@@ -309,6 +369,7 @@ export function GenieWorkspace({
 
   const handleLogout = React.useCallback(async () => {
     if (loggingOut) return;
+    voice.endSession();
     stt.cancel();
     tts.stop();
     setLoggingOut(true);
@@ -318,7 +379,7 @@ export function GenieWorkspace({
     } finally {
       window.location.replace("/login");
     }
-  }, [loggingOut, stt, tts]);
+  }, [loggingOut, stt, tts, voice]);
 
   function copyText(id: string, text: string) {
     navigator.clipboard?.writeText(text).catch(() => {});
@@ -443,20 +504,75 @@ export function GenieWorkspace({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setMobileCartOpen(true)}
-            aria-label="Open cart"
-            className="relative inline-flex h-10 items-center gap-1.5 rounded-[12px] border border-[#E2E8F0] bg-white px-3 text-sm font-semibold text-[#0F172A] hover:bg-[#EFF6FF] lg:hidden cursor-pointer"
-          >
-            <ShoppingBag className="h-4 w-4 text-[#2563EB]" />
-            {liveCart.cart && liveCart.cart.item_count > 0 ? (
-              <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#2563EB] px-1.5 text-[11px] font-bold text-white">
-                {liveCart.cart.item_count}
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            {/* Distinct hands-free Voice Mode activator */}
+            <button
+              type="button"
+              onClick={handleVoiceModeButtonClick}
+              aria-pressed={voice.active}
+              aria-label={voice.active ? "End Voice Mode" : "Start Voice Mode"}
+              title={
+                voice.active
+                  ? "End hands-free Voice Mode"
+                  : "Start hands-free conversational Voice Mode"
+              }
+              className={cn(
+                "inline-flex h-10 items-center justify-center gap-1.5 rounded-full border px-2.5 text-xs font-semibold transition-all sm:h-9 sm:px-3 cursor-pointer",
+                voice.active
+                  ? "border-[#2563EB] bg-[#2563EB] text-white shadow-[0_4px_12px_-4px_rgba(37,99,235,0.45)] hover:bg-[#1D4ED8]"
+                  : "border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8] hover:bg-[#DBEAFE]",
+              )}
+            >
+              <AudioLines className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline">
+                {voice.active ? "Voice On" : "Voice Mode"}
               </span>
-            ) : null}
-          </button>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMobileCartOpen(true)}
+              aria-label="Open cart"
+              className="relative inline-flex h-10 items-center gap-1.5 rounded-[12px] border border-[#E2E8F0] bg-white px-3 text-sm font-semibold text-[#0F172A] hover:bg-[#EFF6FF] lg:hidden cursor-pointer"
+            >
+              <ShoppingBag className="h-4 w-4 text-[#2563EB]" />
+              {liveCart.cart && liveCart.cart.item_count > 0 ? (
+                <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#2563EB] px-1.5 text-[11px] font-bold text-white">
+                  {liveCart.cart.item_count}
+                </span>
+              ) : null}
+            </button>
+          </div>
         </header>
+
+        {/* Hands-free Voice Mode panel (keeps thread, approvals, and cart visible) */}
+        {voice.active ? (
+          <VoiceModePanel
+            state={voice.state}
+            stateLabel={voice.stateLabel}
+            language={speechLang}
+            muted={voice.muted}
+            interimTranscript={voice.interimTranscript}
+            pendingTranscript={voice.pendingTranscript}
+            lastUserCaption={voice.lastUserCaption}
+            lastAssistantCaption={voice.lastAssistantCaption}
+            notice={voice.notice}
+            errorCode={voice.errorCode}
+            finalizeDeadlineMs={voice.finalizeDeadlineMs}
+            usingFallbackVoice={voice.usingFallbackVoice}
+            onLanguageChange={setSpeechLang}
+            onToggleMute={voice.toggleMute}
+            onInterrupt={voice.interruptSpeaking}
+            onKeepSpeaking={voice.keepSpeaking}
+            onCancelUtterance={voice.cancelPendingUtterance}
+            onRetry={voice.retryFromError}
+            onSwitchToTyping={() => {
+              voice.endSession();
+              setTimeout(() => composerRef.current?.focus(), 60);
+            }}
+            onEnd={voice.endSession}
+          />
+        ) : null}
 
         {/* Conversation thread */}
         <div
@@ -671,7 +787,11 @@ export function GenieWorkspace({
             </div>
           )}
 
-          {showScrollBtn ? (
+        </div>
+
+        {/* Dedicated non-overlapping jump strip (never overlaps mobile approval/confirm controls) */}
+        {showScrollBtn ? (
+          <div className="flex shrink-0 justify-center border-t border-[#E2E8F0]/60 bg-[#F5F9FF]/95 py-1.5">
             <button
               type="button"
               onClick={() => {
@@ -679,13 +799,13 @@ export function GenieWorkspace({
                 scrollToBottom(true);
               }}
               aria-label="Scroll to latest message"
-              className="sticky bottom-3 left-1/2 flex h-9 -translate-x-1/2 items-center gap-1.5 rounded-full border border-[#DBEAFE] bg-white px-3.5 text-xs font-semibold text-[#1D4ED8] shadow-md hover:bg-[#EFF6FF] cursor-pointer"
+              className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[#DBEAFE] bg-white px-3.5 text-xs font-semibold text-[#1D4ED8] shadow-sm hover:bg-[#EFF6FF] cursor-pointer"
             >
               <ArrowDown className="h-3.5 w-3.5" />
               Latest
             </button>
-          ) : null}
-        </div>
+          </div>
+        ) : null}
 
         {/* Sticky composer */}
         <ChatComposer
@@ -698,6 +818,7 @@ export function GenieWorkspace({
           }}
           onStop={chat.stopGeneration}
           sending={chat.sending}
+          disabled={voice.active && voice.state === "PROCESSING"}
           voice={{
             supported: stt.supported,
             status: stt.status,
@@ -706,13 +827,24 @@ export function GenieWorkspace({
             interimTranscript: stt.interimTranscript,
             error: stt.error,
             onLanguageChange: setSpeechLang,
-            onStart: stt.start,
+            onStart: () => {
+              // Ensure single microphone ownership: exit Voice Mode before manual dictation.
+              if (voice.active) voice.endSession();
+              stt.start();
+            },
             onStop: stt.stop,
             onCancel: stt.cancel,
             onDismissError: stt.clearError,
           }}
         />
       </div>
+
+      <VoiceModeConsentModal
+        open={voiceConsentOpen}
+        supported={voice.supported}
+        onConfirm={handleConfirmVoiceConsent}
+        onClose={() => setVoiceConsentOpen(false)}
+      />
 
       {/* Desktop right cart panel */}
       <aside className="hidden h-full w-[332px] shrink-0 border-l border-[#E2E8F0] xl:w-[356px] lg:block">

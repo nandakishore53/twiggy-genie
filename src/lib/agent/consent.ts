@@ -29,17 +29,30 @@ const ORDER_ONLY_APPROVE_PHRASES = new Set([
   "yes confirm the order",
   "yes confirm this order",
   "i confirm the order",
+  "i confirm my order",
+  "yes i confirm my order",
   "yes i confirm the order",
   "yes i confirm this order",
   "yes i confirm the high value order",
   "i confirm the high value order",
   "confirm the high value order",
+  "confirm high value order",
+  "order confirm kar do",
+  "order confirm kardo",
+  "haan order confirm kar do",
+  "haan order confirm kardo",
+  "order place kar do",
+  "haan order place kar do",
   "order kar do",
   "order kardo",
   "haan order kar do",
   "haan order kardo",
   "हाँ ऑर्डर कर दो",
   "ऑर्डर कर दो",
+  "हाँ ऑर्डर कन्फर्म कर दो",
+  "ऑर्डर कन्फर्म कर दो",
+  "ऑर्डर प्लेस कर दो",
+  "हाँ ऑर्डर प्लेस कर दो",
 ]);
 
 const SWITCH_ONLY_APPROVE_PHRASES = new Set([
@@ -48,6 +61,8 @@ const SWITCH_ONLY_APPROVE_PHRASES = new Set([
   "yes switch restaurant",
   "switch the restaurant",
   "restaurant switch kar do",
+  "haan restaurant switch kar do",
+  "रेस्टोरेंट स्विच कर दो",
 ]);
 
 const BUDGET_ONLY_APPROVE_PHRASES = new Set([
@@ -55,8 +70,14 @@ const BUDGET_ONLY_APPROVE_PHRASES = new Set([
   "increase budget",
   "yes increase budget",
   "yes increase the budget",
+  "increase my budget for this order",
+  "yes increase my budget for this order",
   "yes approve budget",
+  "approve budget for this order",
   "budget badha do",
+  "haan budget badha do",
+  "बजट बढ़ा दो",
+  "हाँ बजट बढ़ा दो",
 ]);
 
 const EXACT_APPROVE_PHRASES = new Set([
@@ -168,17 +189,29 @@ const DIRECT_MODIFICATION_PHRASES =
 
 const NEGATION_MARKERS = /\b(not|no|never|don't|dont|won't|wont|can't|cant|mat|nahi)\b/i;
 
+export interface ClassifyConsentOptions {
+  inputMode?: "text" | "voice_hands_free";
+}
+
 /**
  * Conservative exact-phrase consent classifier.
  * Never uses substring approval matching, never accepts conditions/modifications,
  * detects newly stated safety restrictions (diet/allergies), and explicitly
  * rejects double-approvals ("yes yes"), questions, quoted content, or injected
  * restaurant instructions.
+ *
+ * When `inputMode === "voice_hands_free"`, bare ambiguous affirmations such as
+ * "yes", "ok", "haan", or "confirm" do NOT authorize pending orders, budget
+ * overrides, or restaurant switches — the user must speak an explicit
+ * context-specific phrase (e.g., "Confirm my order", "Haan, order confirm kar do",
+ * "Increase my budget for this order").
  */
 export function classifyConsentForAction(
   rawMessage: string,
   actionType?: PendingActionScope | string,
+  options?: ClassifyConsentOptions,
 ): ConsentDecision {
+  const isHandsFreeVoice = options?.inputMode === "voice_hands_free";
   const trimmed = rawMessage.trim();
   if (!trimmed) return "UNKNOWN";
 
@@ -188,7 +221,7 @@ export function classifyConsentForAction(
 
   const normalized = trimmed
     .toLowerCase()
-    .replace(/[.!,;:\-]+/g, " ")
+    .replace(/[.!,;:\-।॥]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 
@@ -249,6 +282,12 @@ export function classifyConsentForAction(
   }
 
   if (EXACT_APPROVE_PHRASES.has(normalized)) {
+    // In hands-free voice mode, bare affirmations ("yes", "ok", "haan", "confirm")
+    // are intentionally insufficient so background noise or casual speech can never
+    // place an order or override a budget/restaurant constraint.
+    if (isHandsFreeVoice) {
+      return "UNKNOWN";
+    }
     return "APPROVE";
   }
 

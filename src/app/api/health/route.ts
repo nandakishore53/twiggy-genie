@@ -10,7 +10,7 @@ export async function GET() {
     {
       status: "ok",
       service: "twiggy-genie",
-      phase: "1B-foundation",
+      version: "1.0.0",
       database: "not_checked",
       timestamp: new Date().toISOString(),
     },

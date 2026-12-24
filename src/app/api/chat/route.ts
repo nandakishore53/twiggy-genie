@@ -41,6 +41,7 @@ export async function POST(request: Request) {
           conversationId: input.conversationId,
           userMessage: input.message,
           clientMessageId: input.clientMessageId,
+          inputMode: input.inputMode,
           abortSignal: signal,
         }),
       { correlationId, mutating: true, parentSignal: request.signal },

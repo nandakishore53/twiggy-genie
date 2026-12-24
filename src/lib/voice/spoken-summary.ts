@@ -158,6 +158,24 @@ export function buildSpokenSummary(
     }
 
     case "approval_required": {
+      if (structured.action_type === "CANCEL_ORDER") {
+        const rest = structured.restaurant_name
+          ? sanitizeSpokenText(structured.restaurant_name, language)
+          : "";
+        const items = structured.item_summary
+          ? sanitizeSpokenText(structured.item_summary, language)
+          : "";
+        const total =
+          typeof structured.total_inr === "number" ? structured.total_inr : null;
+        if (isHi) {
+          const what = items && rest ? `${rest} से ${items}` : rest || items || "यह ऑर्डर";
+          const amt = total !== null ? ` (${total} रुपये)` : "";
+          return `क्या आप ${what}${amt} को रद्द करना चाहते हैं? कृपया स्पष्ट रूप से बोलें: हाँ, मेरा ऑर्डर कैंसिल कर दो — या मेरा ऑर्डर रखो।`;
+        }
+        const what = items && rest ? `${items} from ${rest}` : rest || items || "this order";
+        const amt = total !== null ? ` for ${total} rupees` : "";
+        return `Would you like to cancel ${what}${amt}? Say Confirm cancellation, or Keep my order.`;
+      }
       if (structured.action_type === "HIGH_VALUE_CONFIRMATION") {
         const total =
           typeof structured.total_inr === "number" ? structured.total_inr : null;
@@ -226,9 +244,19 @@ export function buildSpokenSummary(
     case "order_tracking": {
       const statusUpper = structured.status.toUpperCase();
       if (statusUpper === "CANCELLED") {
-        return isHi
-          ? "आपका ऑर्डर रद्द कर दिया गया है।"
-          : "Your order has been cancelled.";
+        const rest = structured.restaurant_name
+          ? sanitizeSpokenText(structured.restaurant_name, language)
+          : "";
+        const total =
+          typeof structured.total_inr === "number" ? structured.total_inr : null;
+        if (isHi) {
+          const fromPart = rest ? ` ${rest} से` : "";
+          const amtPart = total !== null ? ` ${total} रुपये का` : "";
+          return `आपका${fromPart}${amtPart} ऑर्डर रद्द कर दिया गया है। एक सिम्युलेटेड पूरा रिफंड शुरू हो गया है।`;
+        }
+        const fromPart = rest ? ` from ${rest}` : "";
+        const amtPart = total !== null ? ` for ${total} rupees` : "";
+        return `Your order${fromPart}${amtPart} has been cancelled. A simulated full refund has been initiated.`;
       }
       const label = isHi
         ? (STATUS_LABELS_HI[statusUpper] ?? "प्रक्रिया में है")

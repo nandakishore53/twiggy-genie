@@ -79,8 +79,18 @@ export function useSpeechSynthesis(language: SpeechLang) {
     };
   }, []);
 
+  const speakGenerationRef = React.useRef(0);
+  const onDoneRef = React.useRef<((reason: "ended" | "error") => void) | null>(
+    null,
+  );
+
   const stop = React.useCallback(() => {
-    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    speakGenerationRef.current += 1;
+    onDoneRef.current = null;
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+      setSpeakingId(null);
+      return;
+    }
     try {
       window.speechSynthesis.cancel();
     } catch {
@@ -95,12 +105,24 @@ export function useSpeechSynthesis(language: SpeechLang) {
   );
 
   const speak = React.useCallback(
-    (id: string, text: string) => {
+    (
+      id: string,
+      text: string,
+      options?: { onDone?: (reason: "ended" | "error") => void },
+    ) => {
+      const gen = speakGenerationRef.current + 1;
+      speakGenerationRef.current = gen;
+      onDoneRef.current = options?.onDone ?? null;
+
       if (
         typeof window === "undefined" ||
         !("speechSynthesis" in window) ||
         !text.trim()
       ) {
+        const cb = onDoneRef.current;
+        onDoneRef.current = null;
+        setSpeakingId(null);
+        cb?.("error");
         return;
       }
 
@@ -111,6 +133,14 @@ export function useSpeechSynthesis(language: SpeechLang) {
         // ignore
       }
 
+      const finish = (reason: "ended" | "error") => {
+        if (speakGenerationRef.current !== gen) return;
+        setSpeakingId((cur) => (cur === id ? null : cur));
+        const cb = onDoneRef.current;
+        onDoneRef.current = null;
+        cb?.(reason);
+      };
+
       const utterance = new SpeechSynthesisUtterance(text.trim());
       utterance.lang = selectedVoice.matchesLanguage
         ? language
@@ -119,17 +149,18 @@ export function useSpeechSynthesis(language: SpeechLang) {
       utterance.pitch = 1;
       if (selectedVoice.voice) utterance.voice = selectedVoice.voice;
 
-      utterance.onstart = () => setSpeakingId(id);
-      utterance.onend = () =>
-        setSpeakingId((cur) => (cur === id ? null : cur));
-      utterance.onerror = () =>
-        setSpeakingId((cur) => (cur === id ? null : cur));
+      utterance.onstart = () => {
+        if (speakGenerationRef.current !== gen) return;
+        setSpeakingId(id);
+      };
+      utterance.onend = () => finish("ended");
+      utterance.onerror = () => finish("error");
 
       setSpeakingId(id);
       try {
         synth.speak(utterance);
       } catch {
-        setSpeakingId(null);
+        finish("error");
       }
     },
     [language, selectedVoice],
@@ -138,6 +169,7 @@ export function useSpeechSynthesis(language: SpeechLang) {
   return {
     supported,
     speakingId,
+    speaking: speakingId !== null,
     autoRead,
     setAutoRead,
     speak,

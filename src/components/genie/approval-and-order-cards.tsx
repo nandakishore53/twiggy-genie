@@ -6,6 +6,7 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Copy,
   MapPin,
   ReceiptText,
   ShieldAlert,
@@ -213,48 +214,61 @@ export function ApprovalCard({
   const isHighValue = payload.action_type === "HIGH_VALUE_CONFIRMATION";
   const isSwitch = payload.action_type === "RESTAURANT_SWITCH";
   const isBudget = payload.action_type === "BUDGET_OVERRIDE";
+  const isCancelOrder = payload.action_type === "CANCEL_ORDER";
 
-  const title = isHighValue
-    ? "Final high-value confirmation"
-    : isSwitch
-      ? "Switch restaurants?"
-      : isBudget
-        ? "Increase budget for this order?"
-        : "Confirmation needed";
+  const title = isCancelOrder
+    ? "Cancel this order?"
+    : isHighValue
+      ? "Final high-value confirmation"
+      : isSwitch
+        ? "Switch restaurants?"
+        : isBudget
+          ? "Increase budget for this order?"
+          : "Confirmation needed";
 
-  const approveLabel = isHighValue
-    ? payload.total_inr
-      ? `Confirm ₹${payload.total_inr.toLocaleString("en-IN")} order`
-      : "Confirm order"
-    : isSwitch
-      ? "Switch restaurant"
-      : isBudget
-        ? "Increase budget for this order"
-        : "Confirm";
+  const approveLabel = isCancelOrder
+    ? "Confirm cancellation"
+    : isHighValue
+      ? payload.total_inr
+        ? `Confirm ₹${payload.total_inr.toLocaleString("en-IN")} order`
+        : "Confirm order"
+      : isSwitch
+        ? "Switch restaurant"
+        : isBudget
+          ? "Increase budget for this order"
+          : "Confirm";
 
-  const declineLabel = isHighValue
-    ? "Go back"
-    : isSwitch
-      ? "Keep current cart"
-      : isBudget
-        ? "Keep current budget"
-        : "Cancel";
+  const declineLabel = isCancelOrder
+    ? "Keep my order"
+    : isHighValue
+      ? "Go back"
+      : isSwitch
+        ? "Keep current cart"
+        : isBudget
+          ? "Keep current budget"
+          : "Cancel";
 
   return (
     <section
       aria-label={title}
       className={cn(
         "mt-3 rounded-[18px] border p-4 shadow-sm",
-        isHighValue
-          ? "border-[#FDE68A] bg-[#FFFBEB]"
-          : "border-[#BFDBFE] bg-[#EFF6FF]/60",
+        isCancelOrder
+          ? "border-[#FECACA] bg-[#FEF2F2]/70"
+          : isHighValue
+            ? "border-[#FDE68A] bg-[#FFFBEB]"
+            : "border-[#BFDBFE] bg-[#EFF6FF]/60",
       )}
     >
       <div className="flex items-start gap-2.5">
         <AlertTriangle
           className={cn(
             "mt-0.5 h-5 w-5 shrink-0",
-            isHighValue ? "text-[#D97706]" : "text-[#2563EB]",
+            isCancelOrder
+              ? "text-[#DC2626]"
+              : isHighValue
+                ? "text-[#D97706]"
+                : "text-[#2563EB]",
           )}
           aria-hidden="true"
         />
@@ -267,8 +281,13 @@ export function ApprovalCard({
           <div className="mt-4 flex flex-wrap gap-2.5">
             <Button
               type="button"
-              variant={isHighValue ? "primary" : "primary"}
+              variant="primary"
               size="md"
+              className={
+                isCancelOrder
+                  ? "bg-[#DC2626] text-white hover:bg-[#B91C1C]"
+                  : undefined
+              }
               disabled={!isActive || Boolean(busyKey)}
               onClick={() =>
                 payload.pending_action_id && onApprove(payload.pending_action_id)
@@ -337,6 +356,7 @@ export function OrderConfirmationAndTrackingCard({
   busyKey: string | null;
   onCancel: (orderId: string) => void;
 }) {
+  const [copiedOrderNum, setCopiedOrderNum] = React.useState(false);
   const { tracking, connected } = useOrderTracking(order.order_id, true);
   const status = tracking?.status ?? order.status;
   const progress =
@@ -350,6 +370,13 @@ export function OrderConfirmationAndTrackingCard({
     tracking?.estimated_eta_minutes ??
     order.estimated_eta_minutes ??
     null;
+
+  const copyOrderNumber = () => {
+    if (!order.order_number) return;
+    navigator.clipboard?.writeText(order.order_number).catch(() => {});
+    setCopiedOrderNum(true);
+    setTimeout(() => setCopiedOrderNum(false), 1500);
+  };
 
   return (
     <section
@@ -379,14 +406,29 @@ export function OrderConfirmationAndTrackingCard({
               {STAGE_LABELS[status] ?? status}
             </p>
             {order.order_number ? (
-              <p className="font-mono text-[11px] text-[#64748B]">
-                {order.order_number}
-              </p>
+              <div className="flex items-center gap-1.5">
+                <p className="font-mono text-[11px] text-[#64748B]">
+                  {order.order_number}
+                </p>
+                <button
+                  type="button"
+                  onClick={copyOrderNumber}
+                  aria-label="Copy order number"
+                  title="Copy order number"
+                  className="inline-flex h-5 w-5 items-center justify-center rounded text-[#64748B] hover:bg-white/80 hover:text-[#2563EB] cursor-pointer"
+                >
+                  {copiedOrderNum ? (
+                    <Check className="h-3 w-3 text-[#16A34A]" />
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
+                </button>
+              </div>
             ) : null}
           </div>
         </div>
         <div className="text-right">
-          {"total_inr" in order ? (
+          {typeof order.total_inr === "number" ? (
             <p className="text-sm font-bold text-[#0F172A]">
               ₹{order.total_inr.toLocaleString("en-IN")}
             </p>

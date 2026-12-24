@@ -37,12 +37,16 @@ export async function GET(
       start(controller) {
         let closed = false;
         let ticks = 0;
+        let timer: ReturnType<typeof setInterval> | null = null;
         const startedAt = Date.now();
 
         const safeClose = () => {
           if (closed) return;
           closed = true;
-          clearInterval(timer);
+          if (timer !== null) {
+            clearInterval(timer);
+            timer = null;
+          }
           try {
             controller.close();
           } catch {}
@@ -70,7 +74,7 @@ export async function GET(
           return;
         }
 
-        const timer = setInterval(async () => {
+        timer = setInterval(async () => {
           if (closed || request.signal.aborted) {
             safeClose();
             return;

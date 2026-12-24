@@ -34,6 +34,7 @@ export const chatRequestSchema = z
       .min(1, "message cannot be empty.")
       .max(2000, "message must be at most 2000 characters."),
     clientMessageId: z.string().trim().min(1).max(128).optional(),
+    inputMode: z.enum(["text", "voice_hands_free"]).optional(),
   })
   .strict();
 

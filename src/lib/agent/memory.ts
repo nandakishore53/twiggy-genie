@@ -1,5 +1,6 @@
 import type {
   ConversationMemory,
+  OrderCandidateRef,
   RecommendedDishRef,
 } from "@/lib/agent/conversation-types";
 
@@ -44,6 +45,26 @@ export function parseConversationMemory(raw: unknown): ConversationMemory {
   }
   if (typeof obj.activeOrderNumber === "string") {
     mem.activeOrderNumber = obj.activeOrderNumber;
+  }
+  if (Array.isArray(obj.orderSelectionCandidates)) {
+    mem.orderSelectionCandidates = obj.orderSelectionCandidates
+      .filter((c): c is OrderCandidateRef => {
+        return (
+          typeof c === "object" &&
+          c !== null &&
+          typeof (c as OrderCandidateRef).orderId === "string" &&
+          typeof (c as OrderCandidateRef).orderNumber === "string" &&
+          typeof (c as OrderCandidateRef).restaurantName === "string" &&
+          typeof (c as OrderCandidateRef).index === "number"
+        );
+      })
+      .slice(0, 10);
+  }
+  if (
+    obj.orderSelectionPurpose === "cancel" ||
+    obj.orderSelectionPurpose === "track"
+  ) {
+    mem.orderSelectionPurpose = obj.orderSelectionPurpose;
   }
   if (obj.clarificationContext && typeof obj.clarificationContext === "object") {
     mem.clarificationContext =

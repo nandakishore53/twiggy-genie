@@ -220,6 +220,8 @@ export async function handleGenieUiAction(params: {
           userMessageText: humanText,
           pendingAction: activePending,
           mcpClient,
+          // Persist exactly one canonical ASSISTANT row below with both `trace` and `structured`.
+          persistAssistantMessage: false,
         });
         trace.push(...res.trace);
         usage = {
@@ -230,7 +232,9 @@ export async function handleGenieUiAction(params: {
 
         let structured: StructuredAssistantPayload;
         const orderPlacedEvt = res.events.find((e) => e.type === "order_placed");
-        if (res.pendingAction) {
+        if (res.structured) {
+          structured = res.structured;
+        } else if (res.pendingAction) {
           const prop = activePending.proposedOperation as Record<string, unknown>;
           structured = {
             type: "approval_required",

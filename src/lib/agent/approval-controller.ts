@@ -22,12 +22,20 @@ import {
   formatHighValuePrompt,
   formatOrderPlacedMessage,
 } from "@/lib/agent/response-mapper";
+import {
+  classifyCancelOrderConsent,
+  formatOrderStatusHuman,
+  isCancelOrderPendingAction,
+  isDevanagariOrHinglishCancel,
+} from "@/lib/agent/order-resolution";
+import type { StructuredAssistantPayload } from "@/lib/agent/llm/response-generator";
 import { invalidatePendingConfirmationsForUser } from "@/lib/auth/confirmations";
 import { getDb } from "@/lib/db/client";
 import { executeMcpToolWithTrace } from "@/lib/agent/tool-executor";
 
 export interface PendingActionTurnResult extends AgentTurnResult {
   invalidatedBy?: "CONDITIONAL_OR_MODIFIED" | "SAFETY_RESTRICTION_CHANGE";
+  structured?: StructuredAssistantPayload;
 }
 
 /**
@@ -49,6 +57,8 @@ export async function handlePendingActionTurn(params: {
   userMessageText: string;
   pendingAction: StoredPendingActionRecord;
   mcpClient: GenieMcpClient;
+  inputMode?: "text" | "voice_hands_free";
+  persistAssistantMessage?: boolean;
 }): Promise<PendingActionTurnResult> {
   const {
     user,
@@ -59,28 +69,307 @@ export async function handlePendingActionTurn(params: {
     userMessageText,
     pendingAction,
     mcpClient,
+    inputMode = "text",
+    persistAssistantMessage = true,
   } = params;
 
   const trace: SafeToolTraceItem[] = [];
   const events: AgentStreamEvent[] = [];
   const now = new Date();
+  const maybePersist = async (msg: string) => {
+    if (persistAssistantMessage) {
+      await appendAssistantMessage(conversationId, msg, trace);
+    }
+  };
 
   // 1. Expiration check first.
   if (pendingAction.expiresAt <= now) {
     await finalizePendingAction({ id: pendingAction.id, status: "EXPIRED", now });
-    const msg =
-      "That pending confirmation has expired. No order or change was made. Please ask me to generate a fresh preview when you are ready.";
+    const msg = isCancelOrderPendingAction(pendingAction)
+      ? "That cancellation confirmation has expired, so your order was not cancelled. Ask again if you still want to cancel it."
+      : "That pending confirmation has expired. No order or change was made. Please ask me to generate a fresh preview when you are ready.";
+    const expState: AgentTurnResult["state"] = isCancelOrderPendingAction(pendingAction)
+      ? currentState
+      : "IDLE";
     await updateConversationStateAndMemory({
       conversationId,
       currentState,
-      nextState: "IDLE",
+      nextState: expState,
     });
-    await appendAssistantMessage(conversationId, msg, trace);
+    await maybePersist(msg);
     events.push({ type: "assistant_message", content: msg });
     return {
       conversationId,
-      state: "IDLE",
+      state: expState,
       assistantMessage: msg,
+      trace,
+      events,
+      pendingAction: null,
+    };
+  }
+
+  // 1b. Dedicated fail-closed handler for pending order cancellations.
+  // Runs BEFORE cart-version checks so editing the cart never breaks cancelling a placed order,
+  // and can NEVER fall through to place_order or add_to_cart!
+  if (isCancelOrderPendingAction(pendingAction)) {
+    const op = pendingAction.proposedOperation as Record<string, unknown>;
+    const orderIdMeta = String(op.order_id ?? "");
+    const orderNumberMeta = String(op.order_number ?? "");
+    const restNameMeta = String(op.restaurant_name ?? "the restaurant");
+    const totalInrMeta = typeof op.total_inr === "number" ? op.total_inr : 0;
+    const itemSummaryMeta = typeof op.item_summary === "string" ? op.item_summary : undefined;
+    const lang = isDevanagariOrHinglishCancel(userMessageText);
+
+    const cancelDecision = classifyCancelOrderConsent(userMessageText, inputMode);
+
+    if (cancelDecision === "DECLINE") {
+      await finalizePendingAction({ id: pendingAction.id, status: "DECLINED", now });
+      await updateConversationStateAndMemory({
+        conversationId,
+        currentState,
+        nextState: "ORDER_PLACED",
+      });
+      const keepMsg =
+        lang === "hi"
+          ? `ठीक है, आपका ${restNameMeta} से ₹${totalInrMeta} का ऑर्डर सुरक्षित रखा गया है। इसे रद्द नहीं किया गया।`
+          : lang === "hinglish"
+            ? `Theek hai, aapka ${restNameMeta} se ₹${totalInrMeta} ka order nahi cancel kiya gaya.`
+            : `Okay, I kept your order from ${restNameMeta} for ₹${totalInrMeta}. Nothing was cancelled.`;
+      const structured: StructuredAssistantPayload = {
+        type: "text",
+        message: keepMsg,
+      };
+      if (persistAssistantMessage) {
+        await appendAssistantMessage(conversationId, keepMsg, trace, structured);
+      }
+      events.push({ type: "assistant_message", content: keepMsg });
+      return {
+        conversationId,
+        state: "ORDER_PLACED",
+        assistantMessage: keepMsg,
+        structured,
+        trace,
+        events,
+        pendingAction: null,
+      };
+    }
+
+    if (
+      cancelDecision === "CONDITIONAL_OR_MODIFIED" ||
+      cancelDecision === "SAFETY_RESTRICTION_CHANGE"
+    ) {
+      await finalizePendingAction({ id: pendingAction.id, status: "INVALIDATED", now });
+      await updateConversationStateAndMemory({
+        conversationId,
+        currentState,
+        nextState: "ORDER_PLACED",
+      });
+      const msg =
+        "I paused that cancellation because you added another condition. Your order has not been cancelled — please ask again clearly if you still want to cancel it.";
+      const structured: StructuredAssistantPayload = { type: "text", message: msg };
+      if (persistAssistantMessage) {
+        await appendAssistantMessage(conversationId, msg, trace, structured);
+      }
+      events.push({ type: "assistant_message", content: msg });
+      return {
+        conversationId,
+        state: "ORDER_PLACED",
+        assistantMessage: msg,
+        structured,
+        trace,
+        events,
+        pendingAction: null,
+        invalidatedBy: cancelDecision,
+      };
+    }
+
+    if (cancelDecision !== "APPROVE") {
+      const clarification =
+        inputMode === "voice_hands_free"
+          ? lang === "hi"
+            ? "इस ऑर्डर को रद्द करने के लिए स्पष्ट बोलें: 'हाँ, मेरा ऑर्डर कैंसिल कर दो' — या ऑर्डर रखने के लिए 'मेरा ऑर्डर रखो' बोलें।"
+            : "To cancel this order in hands-free voice mode, please say clearly: 'Confirm cancellation' or 'Yes, cancel my order' — or say 'Keep my order'."
+          : "Please reply 'Confirm cancellation' to cancel this order, or 'Keep my order' to keep it.";
+      const structured: StructuredAssistantPayload = {
+        type: "approval_required",
+        pending_action_id: pendingAction.id,
+        action_type: "CANCEL_ORDER",
+        summary: pendingAction.summary,
+        message: clarification,
+        expires_at: pendingAction.expiresAt.toISOString(),
+        order_number: orderNumberMeta || undefined,
+        restaurant_name: restNameMeta,
+        total_inr: totalInrMeta || undefined,
+        item_summary: itemSummaryMeta,
+      };
+      if (persistAssistantMessage) {
+        await appendAssistantMessage(conversationId, clarification, trace, structured);
+      }
+      events.push({ type: "clarification_required", question: clarification });
+      events.push({ type: "assistant_message", content: clarification });
+      return {
+        conversationId,
+        state: currentState,
+        assistantMessage: clarification,
+        structured,
+        trace,
+        events,
+        pendingAction: {
+          id: pendingAction.id,
+          actionType: pendingAction.actionType,
+          status: pendingAction.status,
+          summary: pendingAction.summary,
+          expiresAt: pendingAction.expiresAt.toISOString(),
+        },
+      };
+    }
+
+    // Atomic single-use claim prevents duplicate/concurrent cancellation calls.
+    const claimedCancel = await atomicClaimPendingAction({
+      id: pendingAction.id,
+      userId: user.id,
+      conversationId,
+      approvalMessageId: userMessageId,
+      now,
+    });
+    if (!claimedCancel) {
+      const msg =
+        "That cancellation confirmation has already been used or expired. No duplicate cancellation was sent.";
+      const structured: StructuredAssistantPayload = { type: "text", message: msg };
+      if (persistAssistantMessage) {
+        await appendAssistantMessage(conversationId, msg, trace, structured);
+      }
+      events.push({ type: "error", code: "APPROVAL_NOT_CLAIMABLE", message: msg });
+      return {
+        conversationId,
+        state: currentState,
+        assistantMessage: msg,
+        structured,
+        trace,
+        events,
+        pendingAction: null,
+      };
+    }
+
+    const cancelSecrets = revealPendingActionSecrets(pendingAction);
+    const targetOrderId = cancelSecrets.cancel_order_id || orderIdMeta;
+
+    const cancelExec = await executeMcpToolWithTrace<{
+      order_id: string;
+      order_number: string;
+      status: "CANCELLED";
+      simulated_refund_status?: string;
+    }>(mcpClient, "cancel_order", {
+      order_id: targetOrderId,
+      reason: "Cancelled by user via Genie conversation",
+    });
+    trace.push(cancelExec.trace);
+    events.push(...cancelExec.events);
+
+    if (
+      cancelExec.result.isError ||
+      cancelExec.result.structuredContent?.status !== "CANCELLED"
+    ) {
+      await finalizePendingAction({ id: pendingAction.id, status: "FAILED", now });
+      // Fetch authoritative current order status via track_order so we tell the honest truth.
+      const trCheck = await executeMcpToolWithTrace<{
+        order_id: string;
+        order_number: string;
+        status: string;
+        progress_percent: number;
+        estimated_eta_minutes: number;
+        can_cancel: boolean;
+      }>(mcpClient, "track_order", { order_id: targetOrderId });
+      trace.push(trCheck.trace);
+      events.push(...trCheck.events);
+
+      const live = trCheck.result.structuredContent;
+      const errMsg = live
+        ? live.status === "CANCELLED"
+          ? `Your order from ${restNameMeta} for ₹${totalInrMeta} was already cancelled.`
+          : `Your order from ${restNameMeta} for ₹${totalInrMeta} is now ${formatOrderStatusHuman(live.status, lang)}, so it can no longer be cancelled.`
+        : "I couldn't confirm cancellation of that order right now. Please check your order status before retrying.";
+      const nextSt: AgentTurnResult["state"] =
+        live?.status === "CANCELLED" ? "ORDER_CANCELLED" : "ORDER_PLACED";
+      await updateConversationStateAndMemory({
+        conversationId,
+        currentState,
+        nextState: nextSt,
+      });
+      const structured: StructuredAssistantPayload = live
+        ? {
+            type: "order_tracking",
+            order_id: live.order_id,
+            order_number: live.order_number,
+            restaurant_name: restNameMeta,
+            total_inr: totalInrMeta || undefined,
+            status: live.status,
+            progress_percent: live.progress_percent,
+            can_cancel: live.can_cancel,
+            estimated_eta_minutes: live.estimated_eta_minutes,
+            message: errMsg,
+          }
+        : { type: "error", code: "CANCELLATION_NOT_ALLOWED", message: errMsg };
+      if (persistAssistantMessage) {
+        await appendAssistantMessage(conversationId, errMsg, trace, structured);
+      }
+      events.push({ type: "assistant_message", content: errMsg });
+      return {
+        conversationId,
+        state: nextSt,
+        assistantMessage: errMsg,
+        structured,
+        trace,
+        events,
+        pendingAction: null,
+      };
+    }
+
+    const cancelled = cancelExec.result.structuredContent;
+    await finalizePendingAction({ id: pendingAction.id, status: "CONSUMED", now });
+    await updateConversationStateAndMemory({
+      conversationId,
+      currentState,
+      nextState: "ORDER_CANCELLED",
+      memory: {
+        ...memory,
+        activeOrderId: cancelled.order_id,
+        activeOrderNumber: cancelled.order_number,
+        orderSelectionCandidates: undefined,
+        orderSelectionPurpose: undefined,
+      },
+    });
+    const successMsg =
+      lang === "hi"
+        ? `आपका ${restNameMeta} से ₹${totalInrMeta} का ऑर्डर (${cancelled.order_number}) रद्द कर दिया गया है। एक सिम्युलेटेड पूरा रिफंड शुरू कर दिया गया है।`
+        : lang === "hinglish"
+          ? `Aapka ${restNameMeta} se ₹${totalInrMeta} ka order (${cancelled.order_number}) cancel ho gaya hai. Simulated full refund initiate ho gaya hai.`
+          : `Your order ${cancelled.order_number} from ${restNameMeta} for ₹${totalInrMeta} has been cancelled. A simulated full refund has been initiated.`;
+    const structured: StructuredAssistantPayload = {
+      type: "order_tracking",
+      order_id: cancelled.order_id,
+      order_number: cancelled.order_number,
+      restaurant_name: restNameMeta,
+      total_inr: totalInrMeta || undefined,
+      status: "CANCELLED",
+      progress_percent: 0,
+      can_cancel: false,
+      message: successMsg,
+    };
+    if (persistAssistantMessage) {
+      await appendAssistantMessage(conversationId, successMsg, trace, structured);
+    }
+    events.push({
+      type: "order_status_updated",
+      order_id: cancelled.order_id,
+      status: "CANCELLED",
+    });
+    events.push({ type: "assistant_message", content: successMsg });
+    return {
+      conversationId,
+      state: "ORDER_CANCELLED",
+      assistantMessage: successMsg,
+      structured,
       trace,
       events,
       pendingAction: null,
@@ -118,7 +407,7 @@ export async function handlePendingActionTurn(params: {
       });
       const msg =
         "Your cart changed since that approval was requested, so the previous confirmation was invalidated. No change was placed. Please request a fresh preview.";
-      await appendAssistantMessage(conversationId, msg, trace);
+      await maybePersist(msg);
       events.push({ type: "assistant_message", content: msg });
       return {
         conversationId,
@@ -135,6 +424,7 @@ export async function handlePendingActionTurn(params: {
   const decision = classifyConsentForAction(
     userMessageText,
     pendingAction.actionType,
+    { inputMode },
   );
 
   if (decision === "DECLINE") {
@@ -172,7 +462,7 @@ export async function handlePendingActionTurn(params: {
       pendingAction.actionType === "HIGH_VALUE_CONFIRMATION"
         ? "Got it — I cancelled that order preview. No order was placed, and your existing cart is still saved."
         : "Understood — I did not proceed with that change. Your existing cart has been preserved.";
-    await appendAssistantMessage(conversationId, msg, trace);
+    await maybePersist(msg);
     events.push({ type: "assistant_message", content: msg });
     return {
       conversationId,
@@ -239,7 +529,7 @@ export async function handlePendingActionTurn(params: {
           }
         : {}),
     });
-    await appendAssistantMessage(conversationId, msg, trace);
+    await maybePersist(msg);
     events.push({ type: "clarification_required", question: msg });
     events.push({ type: "assistant_message", content: msg });
     return {
@@ -255,8 +545,16 @@ export async function handlePendingActionTurn(params: {
 
   if (decision !== "APPROVE") {
     const clarification =
-      "Please reply clearly with 'yes' to proceed or 'no' to cancel this pending action.";
-    await appendAssistantMessage(conversationId, clarification, trace);
+      inputMode === "voice_hands_free"
+        ? pendingAction.actionType === "HIGH_VALUE_CONFIRMATION"
+          ? "For security in hands-free voice mode, please say clearly: 'Yes, I confirm the high value order' — or say 'no' to cancel."
+          : pendingAction.actionType === "ORDER_CONFIRMATION"
+            ? "To place your order in hands-free voice mode, please say clearly: 'Confirm my order' or 'Yes, place my order' — or say 'no' to cancel."
+            : pendingAction.actionType === "BUDGET_OVERRIDE"
+              ? "To update your budget for this order in hands-free voice mode, please say: 'Increase my budget for this order' — or say 'no' to keep your current cart."
+              : "To switch restaurants in hands-free voice mode, please say: 'Yes, switch restaurant' — or say 'no' to keep your current cart."
+        : "Please reply clearly with 'yes' to proceed or 'no' to cancel this pending action.";
+    await maybePersist(clarification);
     events.push({ type: "clarification_required", question: clarification });
     events.push({ type: "assistant_message", content: clarification });
     return {
@@ -287,7 +585,7 @@ export async function handlePendingActionTurn(params: {
   if (!claimed) {
     const msg =
       "That approval could not be applied (it may have already been used, expired, or matched the previous turn). No action was executed.";
-    await appendAssistantMessage(conversationId, msg, trace);
+    await maybePersist(msg);
     events.push({ type: "error", code: "APPROVAL_NOT_CLAIMABLE", message: msg });
     return {
       conversationId,
@@ -304,6 +602,9 @@ export async function handlePendingActionTurn(params: {
 
   // 6. Execute exact approved MCP tool call (NO open DB transaction!).
   if (pendingAction.actionType === "ORDER_CONFIRMATION") {
+    if (isCancelOrderPendingAction(pendingAction)) {
+      throw new Error("Safety invariant violated: CANCEL_ORDER routed to place_order branch.");
+    }
     const exec = await executeMcpToolWithTrace<{
       order_created: boolean;
       code: "ORDER_PLACED" | "HIGH_VALUE_CONFIRMATION_REQUIRED";
@@ -331,7 +632,7 @@ export async function handlePendingActionTurn(params: {
         nextState: "CART_ACTIVE",
       });
       const errMsg = "I couldn't place your order. Your cart has been preserved. Please request a fresh preview.";
-      await appendAssistantMessage(conversationId, errMsg, trace);
+      await maybePersist(errMsg);
       events.push({ type: "error", code: "ORDER_FAILED", message: errMsg });
       return {
         conversationId,
@@ -388,7 +689,7 @@ export async function handlePendingActionTurn(params: {
         totalInr: sc.total_inr,
         thresholdInr: sc.threshold_inr ?? 2000,
       });
-      await appendAssistantMessage(conversationId, hvMsg, trace);
+      await maybePersist(hvMsg);
       events.push({
         type: "approval_required",
         action_type: "HIGH_VALUE_CONFIRMATION",
@@ -436,7 +737,7 @@ export async function handlePendingActionTurn(params: {
         lastCartVersion: (pendingAction.cartVersion ?? 0) + 1,
       },
     });
-    await appendAssistantMessage(conversationId, placedMsg, trace);
+    await maybePersist(placedMsg);
     events.push({
       type: "order_placed",
       order_id: sc.order_id ?? "",
@@ -480,7 +781,7 @@ export async function handlePendingActionTurn(params: {
       });
       const errMsg =
         "The high-value order could not be placed. Your cart has been preserved.";
-      await appendAssistantMessage(conversationId, errMsg, trace);
+      await maybePersist(errMsg);
       events.push({ type: "error", code: "ORDER_FAILED", message: errMsg });
       return {
         conversationId,
@@ -516,7 +817,7 @@ export async function handlePendingActionTurn(params: {
         lastCartVersion: (pendingAction.cartVersion ?? 0) + 1,
       },
     });
-    await appendAssistantMessage(conversationId, placedMsg, trace);
+    await maybePersist(placedMsg);
     events.push({
       type: "order_placed",
       order_id: sc.order_id ?? "",
@@ -562,7 +863,7 @@ export async function handlePendingActionTurn(params: {
     });
     const errMsg =
       "I couldn't apply that approved cart change. Your previous cart has been preserved.";
-    await appendAssistantMessage(conversationId, errMsg, trace);
+    await maybePersist(errMsg);
     events.push({ type: "error", code: "CART_UPDATE_FAILED", message: errMsg });
     return {
       conversationId,
@@ -591,7 +892,7 @@ export async function handlePendingActionTurn(params: {
     nextState: "CART_ACTIVE",
     memory: { ...memory, lastCartVersion: sc.version },
   });
-  await appendAssistantMessage(conversationId, msg, trace);
+  await maybePersist(msg);
   events.push({
     type: "cart_updated",
     item_count: sc.item_count,

@@ -49,6 +49,18 @@ export interface RecommendedDishRef {
   spiceLevel: number;
 }
 
+export interface OrderCandidateRef {
+  index: number;
+  orderId: string;
+  orderNumber: string;
+  restaurantName: string;
+  itemSummary: string;
+  totalInr: number;
+  placedAt: string;
+  status: string;
+  canCancel: boolean;
+}
+
 export interface ConversationMemory {
   lastRecommendations?: RecommendedDishRef[];
   preferredRestaurantId?: string;
@@ -58,6 +70,8 @@ export interface ConversationMemory {
   lastCartVersion?: number;
   activeOrderId?: string;
   activeOrderNumber?: string;
+  orderSelectionCandidates?: OrderCandidateRef[];
+  orderSelectionPurpose?: "cancel" | "track";
   clarificationContext?: {
     kind: "missing_item" | "ambiguous_item" | "ambiguous_approval" | "other";
     question: string;

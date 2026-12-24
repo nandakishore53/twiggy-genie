@@ -60,6 +60,20 @@ export function generateClientMessageId(prefix = "msg"): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+export interface SendMessageOptions {
+  clientMessageId?: string;
+  inputMode?: "text" | "voice_hands_free";
+}
+
+export interface SendMessageResult {
+  ok: boolean;
+  assistantMessage?: string;
+  structured?: StructuredAssistantPayload;
+  turnId?: string;
+  state?: string;
+  duplicateTurn?: boolean;
+}
+
 export function useGenieChat(params: {
   onCartChanged: () => Promise<unknown>;
   onConversationUpdated: (id: string, state?: string, titleHint?: string) => void;
@@ -161,12 +175,15 @@ export function useGenieChat(params: {
       conversationId: string,
       text: string,
       existingClientMessageId?: string,
-    ) => {
+      options?: SendMessageOptions,
+    ): Promise<SendMessageResult> => {
       const trimmed = text.trim();
-      if (!trimmed || sending) return false;
+      if (!trimmed || sending) return { ok: false };
 
       const clientMessageId =
-        existingClientMessageId ?? generateClientMessageId("chat");
+        options?.clientMessageId ??
+        existingClientMessageId ??
+        generateClientMessageId("chat");
       const userTempId = `u-${clientMessageId}`;
       const assistantTempId = `a-${clientMessageId}`;
       const nowIso = new Date().toISOString();
@@ -198,6 +215,8 @@ export function useGenieChat(params: {
       const controller = new AbortController();
       abortRef.current = controller;
 
+      let completedResult: SendMessageResult = { ok: false };
+
       try {
         const res = await fetch("/api/chat/stream", {
           method: "POST",
@@ -206,13 +225,14 @@ export function useGenieChat(params: {
             conversationId,
             message: trimmed,
             clientMessageId,
+            ...(options?.inputMode ? { inputMode: options.inputMode } : {}),
           }),
           signal: controller.signal,
         });
 
         if (res.status === 401) {
           window.location.replace("/login");
-          return false;
+          return { ok: false };
         }
 
         if (!res.ok || !res.body) {
@@ -317,6 +337,14 @@ export function useGenieChat(params: {
                     : m,
                 ),
               );
+              completedResult = {
+                ok: true,
+                assistantMessage: evt.assistantMessage,
+                structured: evt.structured,
+                turnId: assistantTempId,
+                state: evt.state,
+                duplicateTurn: evt.duplicateTurn,
+              };
               onConversationUpdated(conversationId, evt.state);
               // Always reconcile authoritative cart after tools/orders execute.
               if (
@@ -331,6 +359,11 @@ export function useGenieChat(params: {
                 await onCartChanged();
               }
             } else if (evt.type === "error") {
+              completedResult = {
+                ok: false,
+                assistantMessage: evt.message,
+                turnId: assistantTempId,
+              };
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === assistantTempId
@@ -346,7 +379,7 @@ export function useGenieChat(params: {
             }
           }
         }
-        return true;
+        return completedResult;
       } catch (err) {
         if ((err as { name?: string }).name === "AbortError") {
           setMessages((prev) =>
@@ -362,7 +395,7 @@ export function useGenieChat(params: {
                 : m,
             ),
           );
-          return false;
+          return { ok: false };
         }
         setError(
           "This request was interrupted before finishing. Refreshing your cart and checking status — please verify before retrying.",
@@ -381,7 +414,7 @@ export function useGenieChat(params: {
           ),
         );
         await onCartChanged();
-        return false;
+        return { ok: false };
       } finally {
         if (abortRef.current === controller) {
           abortRef.current = null;

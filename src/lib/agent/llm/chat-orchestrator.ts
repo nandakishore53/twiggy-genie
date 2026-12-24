@@ -74,6 +74,20 @@ import {
 import { explainZeroSearchResults } from "@/lib/commerce/search-explain";
 import { detectConflictingFoodRequest } from "@/lib/agent/conflicting-request";
 import { classifyConsent } from "@/lib/agent/consent";
+import {
+  CANCEL_ORDER_APPROVAL_TTL_MS,
+  buildCancelApprovalPrompt,
+  buildIneligibleOrderMessage,
+  buildOrderSelectionPrompt,
+  detectCancelOrderIntent,
+  detectTrackOrderIntent,
+  extractExplicitOrderReference,
+  formatOrderStatusHuman,
+  isCancelOrderPendingAction,
+  isDevanagariOrHinglishCancel,
+  resolveOrderSelectionFollowUp,
+  resolveUserOrdersForCancelOrTrack,
+} from "@/lib/agent/order-resolution";
 import { getDb } from "@/lib/db/client";
 import {
   checkDishAllergens,
@@ -264,6 +278,7 @@ export async function handleGenieChatTurn(params: {
   conversationId: string;
   userMessage: string;
   clientMessageId?: string;
+  inputMode?: "text" | "voice_hands_free";
   mcpEndpointUrl?: string;
   maxToolCalls?: number;
   semanticPlanner?: SemanticPlanFn;
@@ -408,7 +423,16 @@ export async function handleGenieChatTurn(params: {
 
       // 1. Pending approval precedence — avoids wasted Gemini calls AND immediately
       // invalidates obsolete previews on conditional consent or new safety restrictions.
-      const activePending = prefetchedPending;
+      const trimmedMsgEarly = params.userMessage.trim();
+      const explicitPlacedOrderCancelDuringPreview =
+        prefetchedPending &&
+        !isCancelOrderPendingAction(prefetchedPending) &&
+        prefetchedPending.actionType === "ORDER_CONFIRMATION" &&
+        (Boolean(extractExplicitOrderReference(trimmedMsgEarly)) ||
+          /\bplaced\s+order\b/i.test(trimmedMsgEarly));
+      const activePending = explicitPlacedOrderCancelDuringPreview
+        ? null
+        : prefetchedPending;
       if (activePending) {
         const approvalResult = await handlePendingActionTurn({
           user: params.user,
@@ -419,6 +443,9 @@ export async function handleGenieChatTurn(params: {
           userMessageText: params.userMessage,
           pendingAction: activePending,
           mcpClient,
+          inputMode: params.inputMode,
+          // Persist exactly one canonical ASSISTANT row below with both `trace` and `structured`.
+          persistAssistantMessage: false,
         });
 
         usage = {
@@ -502,7 +529,9 @@ export async function handleGenieChatTurn(params: {
           const orderPlacedEvt = approvalResult.events.find(
             (e) => e.type === "order_placed",
           );
-          if (approvalResult.pendingAction) {
+          if (approvalResult.structured) {
+            approvalStructured = approvalResult.structured;
+          } else if (approvalResult.pendingAction) {
             const prop = activePending.proposedOperation as Record<string, unknown>;
             approvalStructured = {
               type: "approval_required",
@@ -680,40 +709,444 @@ export async function handleGenieChatTurn(params: {
         });
       }
 
-      // Straightforward order tracking fast path (0 Gemini calls).
-      if (SIMPLE_TRACK_ORDER_RE.test(trimmedMsg) && memory.activeOrderId) {
+      // Shared order resolution helpers (reused by fast paths AND LLM intents).
+      const executeCancelOrderResolution = async (
+        explicitRefOverride?: string | null,
+      ): Promise<ChatTurnResponse> => {
+        const lang = isDevanagariOrHinglishCancel(trimmedMsg);
+        const resolution = await resolveUserOrdersForCancelOrTrack({
+          userId: params.user.id,
+          userMessage: trimmedMsg,
+          memory,
+          purpose: "cancel",
+          explicitReference: explicitRefOverride ?? null,
+        });
+
+        if (resolution.kind === "keyword_not_found") {
+          const msg =
+            lang === "hi"
+              ? `मुझे '${resolution.keyword}' से मिलता हुआ कोई ऑर्डर नहीं मिला। ${resolution.hasActiveOrders ? "क्या आप अपने सक्रिय ऑर्डर देखना चाहते हैं?" : "कोई अन्य ऑर्डर रद्द नहीं किया गया।"}`
+              : lang === "hinglish"
+                ? `Mujhe '${resolution.keyword}' wala koi order nahi mila. ${resolution.hasActiveOrders ? "Kya aap apne active orders dekhna chahenge?" : "Koi doosra order cancel nahi kiya gaya."}`
+                : `I couldn't find a matching ${resolution.keyword} order. ${resolution.hasActiveOrders ? "Would you like to see your active orders?" : "No order was cancelled."}`;
+          const structured: StructuredAssistantPayload = {
+            type: "clarification",
+            question: msg,
+          };
+          await appendAssistantMessage(params.conversationId, msg, trace, structured);
+          return finish({
+            conversationId: params.conversationId,
+            state: currentState,
+            assistantMessage: msg,
+            structured,
+            trace,
+            events,
+            pendingAction: null,
+            cartSummary: null,
+            handledDeterministically: true,
+          });
+        }
+
+        if (resolution.kind === "explicit_not_found") {
+          const msg =
+            lang === "hi"
+              ? `मुझे आपके खाते में ऑर्डर नंबर ${resolution.reference} नहीं मिला। कोई अन्य ऑर्डर रद्द नहीं किया गया।`
+              : lang === "hinglish"
+                ? `Mujhe aapke account mein order ${resolution.reference} nahi mila. Koi doosra order cancel nahi kiya gaya.`
+                : `I couldn't find order ${resolution.reference} on your account, so no other order was cancelled.`;
+          const structured: StructuredAssistantPayload = {
+            type: "error",
+            code: "ORDER_NOT_FOUND",
+            message: msg,
+          };
+          await appendAssistantMessage(params.conversationId, msg, trace, structured);
+          return finish({
+            conversationId: params.conversationId,
+            state: currentState,
+            assistantMessage: msg,
+            structured,
+            trace,
+            events,
+            pendingAction: null,
+            cartSummary: null,
+            handledDeterministically: true,
+          });
+        }
+
+        if (resolution.kind === "no_orders") {
+          const msg =
+            lang === "hi"
+              ? "आपके पास अभी कोई हाल का ऑर्डर नहीं है जिसे रद्द किया जा सके।"
+              : lang === "hinglish"
+                ? "Aapke paas abhi koi active ya recent order nahi hai jo cancel ho sake."
+                : "You don't have any recent orders to cancel right now.";
+          const structured: StructuredAssistantPayload = { type: "text", message: msg };
+          await appendAssistantMessage(params.conversationId, msg, trace, structured);
+          return finish({
+            conversationId: params.conversationId,
+            state: currentState,
+            assistantMessage: msg,
+            structured,
+            trace,
+            events,
+            pendingAction: null,
+            cartSummary: null,
+            handledDeterministically: true,
+          });
+        }
+
+        if (resolution.kind === "multiple_matches") {
+          const msg = buildOrderSelectionPrompt(resolution.orders, "cancel", lang);
+          await updateConversationStateAndMemory({
+            conversationId: params.conversationId,
+            currentState,
+            nextState: "AWAITING_CLARIFICATION",
+            memory: {
+              ...memory,
+              orderSelectionCandidates: resolution.orders,
+              orderSelectionPurpose: "cancel",
+            },
+          });
+          const structured: StructuredAssistantPayload = {
+            type: "clarification",
+            question: msg,
+          };
+          await appendAssistantMessage(params.conversationId, msg, trace, structured);
+          return finish({
+            conversationId: params.conversationId,
+            state: "AWAITING_CLARIFICATION",
+            assistantMessage: msg,
+            structured,
+            trace,
+            events,
+            pendingAction: null,
+            cartSummary: null,
+            handledDeterministically: true,
+          });
+        }
+
+        const targetOrder = resolution.order;
+        if (!targetOrder.canCancel || resolution.kind === "ineligible_latest") {
+          const msg = buildIneligibleOrderMessage(targetOrder, lang);
+          const structured: StructuredAssistantPayload = {
+            type: "order_tracking",
+            order_id: targetOrder.orderId,
+            order_number: targetOrder.orderNumber,
+            restaurant_name: targetOrder.restaurantName,
+            total_inr: targetOrder.totalInr,
+            status: targetOrder.status,
+            progress_percent:
+              targetOrder.status === "DELIVERED"
+                ? 100
+                : targetOrder.status === "OUT_FOR_DELIVERY"
+                  ? 80
+                  : targetOrder.status === "PREPARING"
+                    ? 55
+                    : 0,
+            can_cancel: false,
+            message: msg,
+          };
+          await updateConversationStateAndMemory({
+            conversationId: params.conversationId,
+            currentState,
+            nextState:
+              targetOrder.status === "CANCELLED" ? "ORDER_CANCELLED" : "ORDER_PLACED",
+            memory: {
+              ...memory,
+              activeOrderId: targetOrder.orderId,
+              activeOrderNumber: targetOrder.orderNumber,
+              orderSelectionCandidates: undefined,
+              orderSelectionPurpose: undefined,
+            },
+          });
+          await appendAssistantMessage(params.conversationId, msg, trace, structured);
+          return finish({
+            conversationId: params.conversationId,
+            state:
+              targetOrder.status === "CANCELLED" ? "ORDER_CANCELLED" : "ORDER_PLACED",
+            assistantMessage: msg,
+            structured,
+            trace,
+            events,
+            pendingAction: null,
+            cartSummary: null,
+            handledDeterministically: true,
+          });
+        }
+
+        // Exactly one eligible cancellable order -> create short-lived server-side approval!
+        const expiresAt = new Date(Date.now() + CANCEL_ORDER_APPROVAL_TTL_MS);
+        const pending = await createPendingAction({
+          userId: params.user.id,
+          conversationId: params.conversationId,
+          actionType: "ORDER_CONFIRMATION",
+          cartVersion: null,
+          originatingMessageId: persistedUser.message.id,
+          proposedOperation: {
+            kind: "CANCEL_ORDER",
+            order_id: targetOrder.orderId,
+            order_number: targetOrder.orderNumber,
+            restaurant_name: targetOrder.restaurantName,
+            total_inr: targetOrder.totalInr,
+            item_summary: targetOrder.itemSummary,
+            previous_status: targetOrder.status,
+          },
+          secretPayload: {
+            kind: "CANCEL_ORDER",
+            cancel_order_id: targetOrder.orderId,
+            cancel_order_number: targetOrder.orderNumber,
+          },
+          summary: `Cancel order from ${targetOrder.restaurantName} (₹${targetOrder.totalInr})`,
+          expiresAt,
+        });
+
+        const msg = buildCancelApprovalPrompt(targetOrder, lang);
+        const structured: StructuredAssistantPayload = {
+          type: "approval_required",
+          pending_action_id: pending.id,
+          action_type: "CANCEL_ORDER",
+          summary: pending.summary,
+          message: msg,
+          expires_at: pending.expiresAt.toISOString(),
+          order_number: targetOrder.orderNumber,
+          restaurant_name: targetOrder.restaurantName,
+          total_inr: targetOrder.totalInr,
+          item_summary: targetOrder.itemSummary,
+        };
+        await updateConversationStateAndMemory({
+          conversationId: params.conversationId,
+          currentState,
+          nextState: "AWAITING_CLARIFICATION",
+          memory: {
+            ...memory,
+            activeOrderId: targetOrder.orderId,
+            activeOrderNumber: targetOrder.orderNumber,
+            orderSelectionCandidates: undefined,
+            orderSelectionPurpose: undefined,
+          },
+        });
+        await appendAssistantMessage(params.conversationId, msg, trace, structured);
+        events.push({
+          type: "approval_required",
+          action_type: pending.actionType,
+          summary: pending.summary,
+          expires_at: pending.expiresAt.toISOString(),
+        });
+        return finish({
+          conversationId: params.conversationId,
+          state: "AWAITING_CLARIFICATION",
+          assistantMessage: msg,
+          structured,
+          trace,
+          events,
+          pendingAction: {
+            id: pending.id,
+            actionType: pending.actionType,
+            status: pending.status,
+            summary: pending.summary,
+            expiresAt: pending.expiresAt.toISOString(),
+          },
+          cartSummary: null,
+          handledDeterministically: true,
+        });
+      };
+
+      const executeTrackOrderResolution = async (
+        explicitRefOverride?: string | null,
+      ): Promise<ChatTurnResponse> => {
+        const lang = isDevanagariOrHinglishCancel(trimmedMsg);
+        const resolution = await resolveUserOrdersForCancelOrTrack({
+          userId: params.user.id,
+          userMessage: trimmedMsg,
+          memory,
+          purpose: "track",
+          explicitReference: explicitRefOverride ?? null,
+        });
+
+        if (resolution.kind === "keyword_not_found") {
+          const msg = `I couldn't find a matching ${resolution.keyword} order. ${resolution.hasActiveOrders ? "Would you like to see your active orders?" : ""}`.trim();
+          const structured: StructuredAssistantPayload = {
+            type: "clarification",
+            question: msg,
+          };
+          await appendAssistantMessage(params.conversationId, msg, trace, structured);
+          return finish({
+            conversationId: params.conversationId,
+            state: currentState,
+            assistantMessage: msg,
+            structured,
+            trace,
+            events,
+            pendingAction: null,
+            cartSummary: null,
+            handledDeterministically: true,
+          });
+        }
+
+        if (resolution.kind === "explicit_not_found") {
+          const msg = `I couldn't find order ${resolution.reference} on your account.`;
+          const structured: StructuredAssistantPayload = {
+            type: "error",
+            code: "ORDER_NOT_FOUND",
+            message: msg,
+          };
+          await appendAssistantMessage(params.conversationId, msg, trace, structured);
+          return finish({
+            conversationId: params.conversationId,
+            state: currentState,
+            assistantMessage: msg,
+            structured,
+            trace,
+            events,
+            pendingAction: null,
+            cartSummary: null,
+            handledDeterministically: true,
+          });
+        }
+
+        if (resolution.kind === "no_orders") {
+          const msg =
+            lang === "hi"
+              ? "मुझे अभी कोई ऑर्डर नहीं मिला। जब आप ऑर्डर करेंगे, मैं यहाँ ट्रैक कर पाऊँगा।"
+              : lang === "hinglish"
+                ? "Mujhe abhi koi order nahi mila. Order place karne ke baad yahan track kar sakte hain."
+                : "You don't have any orders to track yet.";
+          const structured: StructuredAssistantPayload = { type: "text", message: msg };
+          await appendAssistantMessage(params.conversationId, msg, trace, structured);
+          return finish({
+            conversationId: params.conversationId,
+            state: currentState,
+            assistantMessage: msg,
+            structured,
+            trace,
+            events,
+            pendingAction: null,
+            cartSummary: null,
+            handledDeterministically: true,
+          });
+        }
+
+        if (resolution.kind === "multiple_matches") {
+          const msg = buildOrderSelectionPrompt(resolution.orders, "track", lang);
+          await updateConversationStateAndMemory({
+            conversationId: params.conversationId,
+            currentState,
+            nextState: "AWAITING_CLARIFICATION",
+            memory: {
+              ...memory,
+              orderSelectionCandidates: resolution.orders,
+              orderSelectionPurpose: "track",
+            },
+          });
+          const structured: StructuredAssistantPayload = {
+            type: "clarification",
+            question: msg,
+          };
+          await appendAssistantMessage(params.conversationId, msg, trace, structured);
+          return finish({
+            conversationId: params.conversationId,
+            state: "AWAITING_CLARIFICATION",
+            assistantMessage: msg,
+            structured,
+            trace,
+            events,
+            pendingAction: null,
+            cartSummary: null,
+            handledDeterministically: true,
+          });
+        }
+
+        const targetOrder = resolution.order;
         const tr = await callMcp<{
           order_id: string;
           order_number: string;
           status: string;
           progress_percent: number;
           estimated_eta_minutes: number;
-        }>("track_order", { order_id: memory.activeOrderId });
+          can_cancel: boolean;
+        }>("track_order", { order_id: targetOrder.orderId });
         const sc = tr.result.structuredContent;
+        const statusHuman = sc ? formatOrderStatusHuman(sc.status, lang) : "";
         const msg =
           tr.result.isError || !sc
-            ? "I couldn't retrieve that order's tracking status."
-            : `Order ${sc.order_number} is currently ${sc.status} (${sc.progress_percent}% complete, ETA ~${sc.estimated_eta_minutes} min).`;
-        await appendAssistantMessage(params.conversationId, msg, trace);
+            ? "I couldn't retrieve that order's tracking status right now."
+            : sc.status === "CANCELLED"
+              ? lang === "hi"
+                ? `आपका ${targetOrder.restaurantName} से ₹${targetOrder.totalInr} का ऑर्डर (${sc.order_number}) रद्द कर दिया गया है।`
+                : `Your order ${sc.order_number} from ${targetOrder.restaurantName} for ₹${targetOrder.totalInr} is cancelled.`
+              : lang === "hi"
+                ? `आपका ${targetOrder.restaurantName} से ₹${targetOrder.totalInr} का ऑर्डर (${sc.order_number}) अभी ${statusHuman}। अनुमानित समय लगभग ${sc.estimated_eta_minutes} मिनट।`
+                : `Your order ${sc.order_number} from ${targetOrder.restaurantName} for ₹${targetOrder.totalInr} is currently ${statusHuman} (${sc.progress_percent}% complete, ETA ~${sc.estimated_eta_minutes} min).`;
+        const structured: StructuredAssistantPayload = sc
+          ? {
+              type: "order_tracking",
+              order_id: sc.order_id,
+              order_number: sc.order_number,
+              restaurant_name: targetOrder.restaurantName,
+              total_inr: targetOrder.totalInr,
+              status: sc.status,
+              progress_percent: sc.progress_percent,
+              can_cancel: sc.can_cancel,
+              estimated_eta_minutes: sc.estimated_eta_minutes,
+              message: msg,
+            }
+          : { type: "error", code: "ORDER_NOT_FOUND", message: msg };
+        await updateConversationStateAndMemory({
+          conversationId: params.conversationId,
+          currentState,
+          nextState: sc?.status === "CANCELLED" ? "ORDER_CANCELLED" : currentState,
+          memory: {
+            ...memory,
+            activeOrderId: targetOrder.orderId,
+            activeOrderNumber: targetOrder.orderNumber,
+            orderSelectionCandidates: undefined,
+            orderSelectionPurpose: undefined,
+          },
+        });
+        await appendAssistantMessage(params.conversationId, msg, trace, structured);
         return finish({
           conversationId: params.conversationId,
           state: sc?.status === "CANCELLED" ? "ORDER_CANCELLED" : currentState,
           assistantMessage: msg,
-          structured: sc
-            ? {
-                type: "order_tracking",
-                order_id: sc.order_id,
-                status: sc.status,
-                progress_percent: sc.progress_percent,
-                message: msg,
-              }
-            : { type: "error", code: "ORDER_NOT_FOUND", message: msg },
+          structured,
           trace,
           events,
           pendingAction: null,
           cartSummary: null,
           handledDeterministically: true,
         });
+      };
+
+      // Ordinal/restaurant follow-up selection when multiple orders were offered!
+      // Always revalidate ownership & live eligibility fresh from PostgreSQL via
+      // explicitReference (never trust stale cached candidate status!).
+      if (
+        memory.orderSelectionCandidates &&
+        memory.orderSelectionCandidates.length > 0 &&
+        memory.orderSelectionPurpose
+      ) {
+        const picked = resolveOrderSelectionFollowUp(
+          trimmedMsg,
+          memory.orderSelectionCandidates,
+        );
+        if (picked) {
+          return memory.orderSelectionPurpose === "cancel"
+            ? executeCancelOrderResolution(picked.orderNumber)
+            : executeTrackOrderResolution(picked.orderNumber);
+        }
+      }
+
+      // Straightforward order cancellation fast path (0 Gemini calls).
+      if (detectCancelOrderIntent(trimmedMsg)) {
+        return executeCancelOrderResolution();
+      }
+
+      // Straightforward order tracking fast path (0 Gemini calls; works even without activeOrderId!).
+      if (
+        SIMPLE_TRACK_ORDER_RE.test(trimmedMsg) ||
+        detectTrackOrderIntent(trimmedMsg)
+      ) {
+        return executeTrackOrderResolution();
       }
 
       // Deterministic "make it two" / "isko do kar do" fast path (avoids 17s Gemini call on empty cart!).
@@ -1016,55 +1449,7 @@ export async function handleGenieChatTurn(params: {
 
       // 7. track_order
       if (plan.intent === "track_order") {
-        if (!memory.activeOrderId) {
-          const msg = isHinglish
-            ? "Mujhe koi active order nahi mila. Agar aapke paas order ID hai to bhej dijiye."
-            : "I don't see an active order in this conversation yet. If you have an order ID, please share it.";
-          await appendAssistantMessage(params.conversationId, msg, trace);
-          return finish({
-            conversationId: params.conversationId,
-            state: currentState,
-            assistantMessage: msg,
-            structured: { type: "clarification", question: msg },
-            trace,
-            events,
-            pendingAction: null,
-            cartSummary: null,
-            handledDeterministically,
-          });
-        }
-        const tr = await callMcp<{
-          order_id: string;
-          order_number: string;
-          status: string;
-          progress_percent: number;
-          estimated_eta_minutes: number;
-        }>("track_order", { order_id: memory.activeOrderId });
-        const sc = tr.result.structuredContent;
-        const msg =
-          tr.result.isError || !sc
-            ? "I couldn't retrieve that order's tracking status."
-            : `Order ${sc.order_number} is currently ${sc.status} (${sc.progress_percent}% complete, ETA ~${sc.estimated_eta_minutes} min).`;
-        await appendAssistantMessage(params.conversationId, msg, trace);
-        return finish({
-          conversationId: params.conversationId,
-          state: sc?.status === "CANCELLED" ? "ORDER_CANCELLED" : currentState,
-          assistantMessage: msg,
-          structured: sc
-            ? {
-                type: "order_tracking",
-                order_id: sc.order_id,
-                status: sc.status,
-                progress_percent: sc.progress_percent,
-                message: msg,
-              }
-            : { type: "error", code: "ORDER_NOT_FOUND", message: msg },
-          trace,
-          events,
-          pendingAction: null,
-          cartSummary: null,
-          handledDeterministically,
-        });
+        return executeTrackOrderResolution();
       }
 
       // 8. update_quantity / remove_item (forwards ALL active persistent constraints!)
@@ -1273,23 +1658,10 @@ export async function handleGenieChatTurn(params: {
         });
       }
 
-      // 9. preview_order (never places order in same turn!)
+      // 9. preview_order (never places order in same turn!) / cancel_order (intelligent resolution + explicit confirmation!)
       if (plan.intent === "preview_order" || plan.intent === "cancel_order") {
         if (plan.intent === "cancel_order") {
-          const msg =
-            "To cancel an order, please confirm which order ID you'd like to cancel (cancellation is allowed during PLACED and ACCEPTED stages).";
-          await appendAssistantMessage(params.conversationId, msg, trace);
-          return finish({
-            conversationId: params.conversationId,
-            state: "AWAITING_CLARIFICATION",
-            assistantMessage: msg,
-            structured: { type: "clarification", question: msg },
-            trace,
-            events,
-            pendingAction: null,
-            cartSummary: null,
-            handledDeterministically,
-          });
+          return executeCancelOrderResolution();
         }
 
         const prev = await callMcp<{
